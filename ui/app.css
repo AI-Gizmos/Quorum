@@ -181,7 +181,14 @@ li { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
 .badge.state-under_review,
 .badge.state-rework { border-color: #8a6d00; color: #8a6d00; }
 
-.decisions li { padding: 0.4rem 0; border-top: 1px solid var(--line); }
+/* Overrides the bare `li { display: flex }` above: a decision is a block of
+   prose, and laid out in a row its question, outcome and votes become
+   unreadable columns. */
+.decisions li {
+  display: block;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--line);
+}
 .decisions li:first-child { border-top: none; }
 .decision-head { margin: 0; font-weight: 600; }
 .decision-outcome { margin: 0.1rem 0 0.3rem; opacity: 0.75; }
@@ -193,7 +200,7 @@ li { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
   font-size: 0.9rem;
 }
 
-.votes li { padding: 0.1rem 0; }
+.votes li { display: block; padding: 0.1rem 0; }
 
 #decision-search { width: 100%; margin-top: 0.4rem; }
 

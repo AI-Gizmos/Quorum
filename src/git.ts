@@ -130,6 +130,11 @@ function truncate(diff: string): string {
  * commits on the integration side do not show up as removals. When that
  * comes back empty the ref is already an ancestor of HEAD, so the human
  * means that commit itself, and the fallback shows it.
+ *
+ * `--first-parent` on that fallback because `git show` on a merge commit
+ * prints the header and no diff at all. Found by running a real review of a
+ * merge commit: a member answered that it "can only see the header, not the
+ * diff", which is a turn spent on nothing.
  */
 export async function diffRef(cwd: string, ref: string, run: GitFn = nodeGit): Promise<string> {
   if (ref.includes('..')) {
@@ -137,7 +142,7 @@ export async function diffRef(cwd: string, ref: string, run: GitFn = nodeGit): P
   }
   const fromMergeBase = await git(cwd, ['diff', '--no-color', '--merge-base', 'HEAD', ref], run);
   if (fromMergeBase !== '') return truncate(fromMergeBase);
-  return truncate(await git(cwd, ['show', '--patch', '--no-color', ref], run));
+  return truncate(await git(cwd, ['show', '--patch', '--first-parent', '--no-color', ref], run));
 }
 
 /** Did this merge fail because the content disagreed, or for another reason? */

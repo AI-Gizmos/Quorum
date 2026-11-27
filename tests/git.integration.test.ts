@@ -111,6 +111,23 @@ test('an empty repository and a non-repository both fail by name', async () => {
   fs.rmSync(empty, { recursive: true, force: true });
 });
 
+// Found by running a real review: `/review HEAD` on a merge commit handed the
+// members a commit header and nothing else, and one of them said so.
+test('a merge commit yields a reviewable diff, not just its header', async () => {
+  const repo = await tempRepo();
+  await run(repo, ['checkout', '-b', 'feature']);
+  write(repo, 'b.txt', 'from the branch\n');
+  await run(repo, ['add', 'b.txt']);
+  await run(repo, ['commit', '-m', 'add b']);
+  await run(repo, ['checkout', 'main']);
+  await run(repo, ['merge', '--no-ff', '-m', 'merge feature', 'feature']);
+
+  const diff = await diffRef(repo, 'HEAD');
+  assert.match(diff, /^diff --git/m, 'the merge has a reviewable diff');
+  assert.match(diff, /\+from the branch/);
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
 test('a ref already merged yields that commit own diff rather than nothing', async () => {
   const repo = await tempRepo();
   const sha = await run(repo, ['rev-parse', 'HEAD']);

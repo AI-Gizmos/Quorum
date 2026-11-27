@@ -86,7 +86,10 @@ test('a range is passed to git diff unchanged, and a plain ref goes through the 
 test('an empty merge-base diff falls back to the commit own patch', async () => {
   const run = fakeGitSequence([ok('\n'), ok('diff --git a/x b/x\n+one')]);
   const out = await diffRef('/tmp', 'abc123', run);
-  assert.deepEqual(run.calls[1]!.args, ['show', '--patch', '--no-color', 'abc123']);
+  // --first-parent because `git show` on a merge commit prints only the
+  // header by default: a member asked to review one sees nothing to review.
+  assert.deepEqual(run.calls[1]!.args,
+    ['show', '--patch', '--first-parent', '--no-color', 'abc123']);
   assert.match(out, /\+one/);
 });
 
