@@ -5,6 +5,7 @@ import type { Message } from './transcript.ts';
 import { appendMessage, lastMessageIdBy, messagesAfter } from './transcript.ts';
 import { buildPrompt } from './prompt.ts';
 import { STRICTER_REPROMPT, parseReply } from './reply.ts';
+import type { ReplyData } from './reply.ts';
 import type { EngineAdapter, Usage } from './engines/types.ts';
 
 export type TurnStatus = 'ok' | 'unparsed' | 'failed';
@@ -14,6 +15,8 @@ export type TurnOutcome = {
   message: Message | null;
   usage: Usage | null;
   retried: boolean;
+  /** The reply's metadata block, which the router reads to walk cascades. */
+  data: ReplyData | null;
 };
 
 /**
@@ -110,7 +113,7 @@ export async function runTurn(
       roomId: room.id, agentId: member.agentId, messageId: null,
       usage, ms: Date.now() - started, status: 'failed',
     });
-    return { status: 'failed', message: null, usage, retried: false };
+    return { status: 'failed', message: null, usage, retried: false, data: null };
   };
 
   const engine = input.engines[member.engine];
@@ -164,7 +167,7 @@ export async function runTurn(
         roomId: room.id, agentId: member.agentId, messageId: message.id,
         usage, ms: Date.now() - started, status: 'ok',
       });
-      return { status: 'ok', message, usage, retried };
+      return { status: 'ok', message, usage, retried, data: reply.data };
     }
 
     if (attempt === 0) {
@@ -182,5 +185,5 @@ export async function runTurn(
     roomId: room.id, agentId: member.agentId, messageId: message?.id ?? null,
     usage, ms: Date.now() - started, status: 'unparsed',
   });
-  return { status: 'unparsed', message, usage, retried };
+  return { status: 'unparsed', message, usage, retried, data: null };
 }

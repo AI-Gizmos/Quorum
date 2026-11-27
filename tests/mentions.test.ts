@@ -52,3 +52,11 @@ test('resolveMentions is case-insensitive and never repeats a member', () => {
   assert.equal(out.resolved.length, 1);
   assert.deepEqual(out.unknown, []);
 });
+
+// Review Focus 3
+test('unknownMentions finds tags that match nobody, and ignores ones that do', async () => {
+  const { unknownMentions } = await import('../src/mentions.ts');
+  assert.deepEqual(unknownMentions('@Nadia and @Nobody', ['Nadia']), ['Nobody']);
+  assert.deepEqual(unknownMentions('@Ada Lovelace hi', ['Ada Lovelace']), []);
+  assert.deepEqual(unknownMentions('mail dillan@example.com', ['Nadia']), []);
+});

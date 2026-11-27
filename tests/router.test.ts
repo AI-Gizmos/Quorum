@@ -1,0 +1,139 @@
+import { test } from 'node:test';
+import assert from 'node:assert';
+import type { DatabaseSync } from 'node:sqlite';
+import { openDb, migrate } from '../src/db.ts';
+import { importAgent } from '../src/registry.ts';
+import { createRoom } from '../src/rooms.ts';
+import { codexEngine } from '../src/engines/codex.ts';
+import type { SpawnFn } from '../src/turn.ts';
+import { postHumanMessage, type Deps } from '../src/router.ts';
+
+function reply(text: string, mentions: string[] = []): string {
+  const body = `${text}\n\n\`\`\`json\n${JSON.stringify({ mentions, replyTo: null, vote: null })}\n\`\`\``;
+  return [
+    `{"type":"item.completed","item":{"type":"agent_message","text":${JSON.stringify(body)}}}`,
+    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}',
+  ].join('\n');
+}
+
+/** Which member a prompt belongs to: the prompt tells the member its own name. */
+function addressee(stdin: string, names: string[]): string {
+  return names.find(n => stdin.includes(`You are @${n} in this room.`)) ?? '';
+}
+
+function world(names: string[]) {
+  const db = openDb(':memory:');
+  migrate(db);
+  const ids = names.map(name => importAgent(db, { engine: 'codex', model: 'gpt-5-codex', name }).id);
+  const room = createRoom(db, { name: 'r', projectPath: process.cwd(), memberIds: ids });
+  return { db, roomId: room.id, names };
+}
+
+/** A spawn that answers per member, and records how many ran at once. */
+function scripted(names: string[], script: Record<string, { text: string; mentions?: string[] }>) {
+  let inFlight = 0;
+  let peak = 0;
+  const fn: SpawnFn = async (_cmd, _argv, stdin) => {
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await new Promise(r => setTimeout(r, 5));
+    const who = addressee(stdin, names);
+    const line = script[who] ?? { text: 'nothing to add' };
+    inFlight--;
+    return { stdout: reply(line.text, line.mentions ?? []), code: 0, timedOut: false };
+  };
+  return { fn, peak: () => peak };
+}
+
+function deps(spawn: SpawnFn, extra: Partial<Deps> = {}): Deps {
+  return { engines: { codex: codexEngine }, spawn, ...extra };
+}
+
+test('only tagged members take a turn', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const s = scripted(w.names, { Nadia: { text: 'thoughts' } });
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia thoughts?', deps: deps(s.fn),
+  });
+  assert.deepEqual(res.turns.map(t => t.message!.author), ['Nadia']);
+});
+
+test('an untagged message produces no turns at all', async () => {
+  const w = world(['Nadia']);
+  const s = scripted(w.names, {});
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: 'thinking out loud', deps: deps(s.fn),
+  });
+  assert.equal(res.turns.length, 0);
+  assert.equal(res.message.text, 'thinking out loud');
+});
+
+// Review Focus 3
+test('an unknown mention becomes a notice rather than silence', async () => {
+  const w = world(['Nadia']);
+  const s = scripted(w.names, {});
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nobody hello', deps: deps(s.fn),
+  });
+  assert.equal(res.turns.length, 0);
+  assert.ok(res.notices.some(n => /Nobody/.test(n)));
+});
+
+test('a member tagging back is followed once, then the depth cap stops it', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const s = scripted(w.names, {
+    Nadia: { text: 'Ada should look', mentions: ['Ada'] },
+    Ada: { text: 'back to you', mentions: ['Nadia'] },
+  });
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia start', deps: deps(s.fn),
+  });
+  assert.deepEqual(res.turns.map(t => t.message!.author), ['Nadia', 'Ada']);
+  assert.ok(res.notices.some(n => /cascade depth/.test(n)));
+});
+
+test('fan-out runs a round concurrently but never wider than the limit', async () => {
+  const w = world(['Nadia', 'Ada', 'Rex']);
+  const s = scripted(w.names, {});
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia @Ada @Rex go',
+    deps: deps(s.fn, { fanOut: 2 }),
+  });
+  assert.equal(res.turns.length, 3);
+  assert.ok(s.peak() <= 2, `peak concurrency was ${s.peak()}`);
+  assert.ok(s.peak() > 1, 'but it does run more than one at a time');
+});
+
+test('the round turn budget ends a cascade with a notice', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const s = scripted(w.names, {
+    Nadia: { text: 'over to Ada', mentions: ['Ada'] },
+    Ada: { text: 'over to Nadia', mentions: ['Nadia'] },
+  });
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia start',
+    deps: deps(s.fn, { limits: { maxRoundTurns: 1, maxDepth: 9, maxDailyTurns: 99 } }),
+  });
+  assert.equal(res.turns.length, 1);
+  assert.ok(res.notices.some(n => /round turn budget/.test(n)));
+});
+
+test('a member tagging inline in prose still routes, even without the json array', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const s = scripted(w.names, { Nadia: { text: '@Ada can you check this?' } });
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia start', deps: deps(s.fn),
+  });
+  assert.deepEqual(res.turns.map(t => t.message!.author), ['Nadia', 'Ada']);
+});
+
+test('the daily budget refuses the first turn and says so', async () => {
+  const w = world(['Nadia']);
+  const s = scripted(w.names, {});
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia go',
+    deps: deps(s.fn, { limits: { maxRoundTurns: 9, maxDepth: 9, maxDailyTurns: 0 } }),
+  });
+  assert.equal(res.turns.length, 0);
+  assert.ok(res.notices.some(n => /daily turn budget/.test(n)));
+});

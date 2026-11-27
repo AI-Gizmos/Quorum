@@ -58,3 +58,26 @@ export function resolveMentions(
   }
   return { resolved, unknown };
 }
+
+/** An `@` followed by anything that could be the start of a name. */
+const RAW_TAG = /(?:^|[\s([{<'"])@([^\s@,.;:!?()[\]{}<>'"]+)/gu;
+
+/**
+ * Tags in a message that match no known name.
+ *
+ * `parseMentions` returns only names it was told about, so a misspelled or
+ * non-member tag is invisible to it by construction. The human has to learn
+ * that `@Nadai` reached nobody, because silence is indistinguishable from a
+ * member choosing not to answer.
+ */
+export function unknownMentions(text: string, known: string[]): string[] {
+  const matched = parseMentions(text, known).map(name => name.toLowerCase());
+  const unknown: string[] = [];
+  for (const match of text.matchAll(RAW_TAG)) {
+    const token = match[1]!;
+    const lowered = token.toLowerCase();
+    if (matched.some(name => name.startsWith(lowered))) continue;
+    if (!unknown.includes(token)) unknown.push(token);
+  }
+  return unknown;
+}
