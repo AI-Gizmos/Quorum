@@ -61,12 +61,29 @@
   <section data-view="room" hidden>
     <h2>Room <small>turns this round: <span id="turn-count">0</span></small></h2>
     <div id="notices" hidden></div>
+
+    <details class="panel" open>
+      <summary>Changes under review</summary>
+      <ul id="artifacts" class="artifacts"></ul>
+      <form id="propose" class="row">
+        <input name="ref" placeholder="git ref or branch" />
+        <input name="title" placeholder="what it is" />
+        <button type="submit">Propose</button>
+      </form>
+    </details>
+
     <div id="transcript"></div>
     <div id="hints" class="row"></div>
     <div class="composer">
-      <textarea id="composer" rows="2" placeholder="@someone — members only answer when tagged"></textarea>
+      <textarea id="composer" rows="2" placeholder="@someone, or /review &lt;git-ref&gt;"></textarea>
       <button id="send">Send</button>
     </div>
+
+    <details class="panel">
+      <summary>Decisions</summary>
+      <input id="decision-search" placeholder="search questions, reasoning, titles" />
+      <ul id="decisions" class="decisions"></ul>
+    </details>
   </section>
 </main>
 

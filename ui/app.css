@@ -137,3 +137,71 @@ li { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
 
 .composer { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
 .composer textarea { flex: 1; resize: vertical; }
+
+/* Artifacts, votes and threading. */
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.panel summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.artifacts,
+.decisions {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+
+.artifacts li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.2rem 0;
+}
+
+.badge {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.badge.state-merged { border-color: #2e7d32; color: #2e7d32; }
+.badge.state-rejected,
+.badge.state-escalated { border-color: #b3261e; color: #b3261e; }
+.badge.state-under_review,
+.badge.state-rework { border-color: #8a6d00; color: #8a6d00; }
+
+.decisions li { padding: 0.4rem 0; border-top: 1px solid var(--line); }
+.decisions li:first-child { border-top: none; }
+.decision-head { margin: 0; font-weight: 600; }
+.decision-outcome { margin: 0.1rem 0 0.3rem; opacity: 0.75; }
+
+.votes {
+  list-style: none;
+  margin: 0;
+  padding-left: 0.75rem;
+  font-size: 0.9rem;
+}
+
+.votes li { padding: 0.1rem 0; }
+
+#decision-search { width: 100%; margin-top: 0.4rem; }
+
+/* A reply shows what it answers, so a four-voice room stays readable. */
+.message .thread {
+  margin: 0 0 0.15rem;
+  font-size: 0.85rem;
+  opacity: 0.7;
+  border-left: 2px solid var(--line);
+  padding-left: 0.5rem;
+}

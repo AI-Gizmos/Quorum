@@ -33,3 +33,49 @@ test('authorColour is stable per name and varies between names', async () => {
   assert.notEqual(authorColour('Nadia'), authorColour('Ada'));
   assert.match(authorColour('Nadia'), /^hsl\(/);
 });
+
+test('every artifact state has a human label, so none renders blank', async () => {
+  const { stateBadge } = await import('../ui/app.js');
+  for (const state of ['draft', 'proposed', 'under_review', 'voted', 'approved',
+    'merged', 'rejected', 'rework', 'escalated']) {
+    assert.ok(stateBadge(state).length > 0, state);
+  }
+  assert.equal(stateBadge('under_review'), 'under review');
+  assert.equal(stateBadge('escalated'), 'waiting on you');
+  assert.equal(stateBadge('nonsense'), 'nonsense');
+});
+
+test('voteSummary shows the member tally and names an override separately', async () => {
+  const { voteSummary } = await import('../ui/app.js');
+  const tallied = {
+    poll: { humanChoice: null, outcome: 'merged' },
+    memberTally: { approve: 2, reject: 1 },
+  };
+  assert.match(voteSummary(tallied), /2 approve/);
+  assert.match(voteSummary(tallied), /1 reject/);
+  assert.ok(!/overrid/i.test(voteSummary(tallied)));
+
+  const overridden = {
+    poll: { humanChoice: 'approve', outcome: 'merged by override' },
+    memberTally: { reject: 2 },
+  };
+  assert.match(voteSummary(overridden), /2 reject/);
+  assert.match(voteSummary(overridden), /overridden by you/i);
+  assert.match(voteSummary(overridden), /approve/);
+});
+
+test('voteSummary says plainly when nobody voted', async () => {
+  const { voteSummary } = await import('../ui/app.js');
+  assert.match(voteSummary({ poll: { humanChoice: null }, memberTally: {} }), /no votes/i);
+});
+
+// the plan 1 deferral: reply_to was stored but never rendered
+test('threadLabel quotes the message being answered, and is empty when there is none', async () => {
+  const { threadLabel } = await import('../ui/app.js');
+  const byId = { 4: { author: 'dillan', text: 'should the diff be capped at 64KB or less?' } };
+  assert.match(threadLabel({ replyTo: 4 }, byId), /dillan/);
+  assert.ok(threadLabel({ replyTo: 4 }, byId).length <= 80, 'quoted, not reproduced');
+  assert.equal(threadLabel({ replyTo: null }, byId), '');
+  assert.equal(threadLabel({ replyTo: 999 }, byId), '');
+  assert.equal(threadLabel({}, byId), '');
+});

@@ -29,6 +29,50 @@ export function authorColour(name) {
   return `hsl(${hash} 62% 48%)`;
 }
 
+/** The words a human reads for an artifact state. */
+const STATE_LABELS = {
+  draft: 'draft',
+  proposed: 'proposed',
+  under_review: 'under review',
+  voted: 'voted',
+  approved: 'approved',
+  merged: 'merged',
+  rejected: 'rejected',
+  rework: 'in rework',
+  escalated: 'waiting on you',
+};
+
+/**
+ * A state's label. An unknown state passes through rather than rendering an
+ * empty chip, so a state added later is visible instead of invisible.
+ */
+export function stateBadge(state) {
+  return STATE_LABELS[state] ?? String(state ?? '');
+}
+
+/**
+ * The tally, and the override beside it rather than inside it.
+ *
+ * The spec requires an override to be visible: "2 reject — overridden by
+ * you: approve" says what happened, where a single total would hide it.
+ */
+export function voteSummary(decision) {
+  const entries = Object.entries(decision.memberTally ?? {});
+  const counts = entries.length === 0
+    ? 'no votes'
+    : entries.map(([choice, n]) => `${n} ${choice}`).join(', ');
+  const human = decision.poll?.humanChoice;
+  return human ? `${counts} — overridden by you: ${human}` : counts;
+}
+
+/** A one-line quote of the message a reply answers, or nothing. */
+export function threadLabel(message, byId) {
+  const parent = message?.replyTo == null ? null : byId[message.replyTo];
+  if (!parent) return '';
+  const quoted = parent.text.length > 48 ? `${parent.text.slice(0, 48)}…` : parent.text;
+  return `↳ @${parent.author}: ${quoted}`;
+}
+
 if (typeof document !== 'undefined') {
   const $ = selector => document.querySelector(selector);
   const api = async (path, options) => {
@@ -43,7 +87,10 @@ if (typeof document !== 'undefined') {
     body: JSON.stringify(payload),
   });
 
-  const state = { agents: [], rooms: [], roomId: null, selected: [], stream: null, turns: 0 };
+  const state = {
+    agents: [], rooms: [], roomId: null, selected: [], stream: null, turns: 0,
+    members: [], artifacts: [], byId: {},
+  };
 
   const show = view => {
     for (const section of document.querySelectorAll('main > section')) {
@@ -63,6 +110,7 @@ if (typeof document !== 'undefined') {
   }
 
   function addMessage(message) {
+    state.byId[message.id] = message;
     const list = $('#transcript');
     const item = document.createElement('article');
     item.className = 'message';
@@ -70,11 +118,108 @@ if (typeof document !== 'undefined') {
     who.className = 'author';
     who.textContent = message.author;
     who.style.color = authorColour(message.author);
+
+    // Threading: a reply shows what it answers. The server validates the id
+    // against this room, so an unresolvable one simply renders nothing.
+    const thread = threadLabel(message, state.byId);
+    if (thread !== '') {
+      const quote = document.createElement('p');
+      quote.className = 'thread';
+      quote.textContent = thread;
+      item.append(quote);
+    }
+
     const body = document.createElement('p');
     body.textContent = message.text;
     item.append(who, body);
     list.append(item);
     list.scrollTop = list.scrollHeight;
+  }
+
+  /** The artifact strip: what the room is deciding about, and its state. */
+  async function refreshArtifacts() {
+    state.artifacts = await api(`/rooms/${state.roomId}/artifacts`);
+    $('#artifacts').replaceChildren(...state.artifacts.map(artifact => {
+      const row = document.createElement('li');
+      const badge = document.createElement('span');
+      badge.className = `badge state-${artifact.state}`;
+      badge.textContent = stateBadge(artifact.state);
+      const title = document.createElement('span');
+      title.textContent = artifact.title;
+
+      row.append(badge, title);
+      if (['proposed', 'draft', 'escalated'].includes(artifact.state)) {
+        const review = document.createElement('button');
+        review.className = 'link';
+        review.textContent = 'Review';
+        review.onclick = async () => {
+          review.disabled = true;
+          review.textContent = 'Reviewing…';
+          try {
+            await send(`/artifacts/${artifact.id}/review`, 'POST', {});
+          } catch (error) {
+            notice(error.message);
+          }
+          await refreshArtifacts();
+          await refreshDecisions();
+        };
+        row.append(review);
+      }
+      return row;
+    }));
+  }
+
+  /** The decision record, with every vote, its reasoning and its model. */
+  async function refreshDecisions(query = '') {
+    const path = `/rooms/${state.roomId}/decisions${query ? `?q=${encodeURIComponent(query)}` : ''}`;
+    const decisions = await api(path);
+    $('#decisions').replaceChildren(...decisions.map(decision => {
+      const item = document.createElement('li');
+      const head = document.createElement('p');
+      head.className = 'decision-head';
+      head.textContent = `${decision.poll.question} — ${voteSummary(decision)}`;
+      const outcome = document.createElement('p');
+      outcome.className = 'decision-outcome';
+      outcome.textContent = decision.poll.outcome ?? '';
+      const votes = document.createElement('ul');
+      votes.className = 'votes';
+      for (const vote of decision.votes) {
+        const line = document.createElement('li');
+        const who = document.createElement('span');
+        who.className = 'author';
+        who.style.color = authorColour(vote.voter);
+        who.textContent = `@${vote.voter}`;
+        const rest = document.createElement('span');
+        rest.textContent = ` (${vote.model}) ${vote.choice}: ${vote.reasoning}`;
+        line.append(who, rest);
+        votes.append(line);
+      }
+      item.append(head, outcome, votes);
+
+      // The override. Offered while the change can still move; a merged one
+      // cannot be reversed from here, and the server refuses it too.
+      if (decision.artifact && decision.artifact.state !== 'merged') {
+        const actions = document.createElement('p');
+        for (const choice of ['approve', 'reject']) {
+          const button = document.createElement('button');
+          button.className = 'link';
+          button.textContent = `Override: ${choice}`;
+          button.onclick = async () => {
+            const reason = window.prompt(`Why are you overriding with "${choice}"?`) ?? '';
+            try {
+              await send(`/polls/${decision.poll.id}/decision`, 'POST', { choice, reason });
+            } catch (error) {
+              notice(error.message);
+            }
+            await refreshArtifacts();
+            await refreshDecisions();
+          };
+          actions.append(button);
+        }
+        item.append(actions);
+      }
+      return item;
+    }));
   }
 
   async function refreshAgents() {
@@ -148,9 +293,13 @@ if (typeof document !== 'undefined') {
     $('#turn-count').textContent = '0';
     $('#notices').replaceChildren();
     $('#notices').hidden = true;
+    state.byId = {};
+    state.members = await api(`/rooms/${roomId}/members`);
     const messages = await api(`/rooms/${roomId}/messages`);
     $('#transcript').replaceChildren();
     messages.forEach(addMessage);
+    await refreshArtifacts();
+    await refreshDecisions();
     state.stream?.close();
     state.stream = new EventSource(`/api/rooms/${roomId}/stream`);
     state.stream.addEventListener('message', event => addMessage(JSON.parse(event.data).message));
@@ -158,6 +307,8 @@ if (typeof document !== 'undefined') {
     state.stream.addEventListener('turn', () => {
       $('#turn-count').textContent = String(++state.turns);
     });
+    state.stream.addEventListener('artifact', () => { void refreshArtifacts(); });
+    state.stream.addEventListener('poll', () => { void refreshDecisions(); });
     show('room');
   }
 
@@ -165,7 +316,9 @@ if (typeof document !== 'undefined') {
     const input = $('#composer');
     const hints = $('#hints');
     input.addEventListener('input', () => {
-      const names = state.agents.map(agent => agent.name);
+      // The room's members, not the whole registry: offering a name that is
+      // not in this room suggests a tag that can never be answered.
+      const names = state.members.map(member => member.name);
       const matches = mentionsFor(input.value, names);
       hints.replaceChildren(...matches.slice(0, 6).map(name => {
         const chip = document.createElement('button');
@@ -237,6 +390,27 @@ if (typeof document !== 'undefined') {
         notice(error.message);
       }
     };
+
+    $('#propose').onsubmit = async event => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      const ref = String(form.get('ref') ?? '').trim();
+      if (ref === '' || state.roomId === null) return;
+      try {
+        await send(`/rooms/${state.roomId}/artifacts`, 'POST', {
+          ref,
+          title: String(form.get('title') ?? '').trim() || ref,
+        });
+        event.target.reset();
+        await refreshArtifacts();
+      } catch (error) {
+        notice(error.message);
+      }
+    };
+
+    $('#decision-search').addEventListener('input', event => {
+      if (state.roomId !== null) void refreshDecisions(event.target.value.trim());
+    });
 
     for (const tab of document.querySelectorAll('nav button')) {
       tab.onclick = () => show(tab.dataset.view);
