@@ -35,6 +35,28 @@ export const STRICTER_REPROMPT = [
   'Nothing after the closing fence.',
 ].join('\n');
 
+/**
+ * Appended on the single retry a turn is allowed when a vote was required
+ * and none could be read.
+ *
+ * Separate copy from `STRICTER_REPROMPT` because the failure is different:
+ * the block arrived, so repeating the whole format would be telling the
+ * member off for something it got right. Only the vote field is restated.
+ */
+export const VOTE_REPROMPT = [
+  'Your previous reply had the json block but no usable vote, so the room',
+  'could not count you.',
+  '',
+  'Send the reply again. Keep the prose, and set "vote" to one of the poll',
+  'options, spelled exactly as given — nothing else, and not null:',
+  '',
+  '```json',
+  '{"mentions": [], "replyTo": null, "vote": "approve"}',
+  '```',
+  '',
+  'Nothing after the closing fence.',
+].join('\n');
+
 const BLOCK = /```json\s*([\s\S]*?)```/g;
 
 function isStringArray(value: unknown): value is string[] {

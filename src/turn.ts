@@ -2,9 +2,12 @@ import { spawn as spawnProcess } from 'node:child_process';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Member, Room } from './rooms.ts';
 import type { Message } from './transcript.ts';
-import { appendMessage, lastMessageIdByAgent, messagesAfter } from './transcript.ts';
+import {
+  appendMessage, lastMessageIdByAgent, messageExists, messagesAfter,
+} from './transcript.ts';
 import { buildPrompt } from './prompt.ts';
-import { STRICTER_REPROMPT, parseReply } from './reply.ts';
+import { STRICTER_REPROMPT, VOTE_REPROMPT, parseReply } from './reply.ts';
+import { normaliseChoice } from './polls.ts';
 import type { ReplyData } from './reply.ts';
 import type { EngineAdapter, Usage } from './engines/types.ts';
 
@@ -165,10 +168,21 @@ export async function runTurn(
     engines: Record<string, EngineAdapter>;
     spawn?: SpawnFn;
     timeoutMs?: number;
+    /** Where the process runs. The member's worktree, or the project folder. */
+    cwd?: string;
+    /** Whether this turn may change files. Only a rework turn asks. */
+    write?: boolean;
+    /**
+     * The poll's options, when this turn was asked to vote. A reply whose
+     * vote cannot be read as one of them earns the one retry, exactly as a
+     * missing metadata block does.
+     */
+    voteOptions?: string[];
   },
 ): Promise<TurnOutcome> {
   const { room, member } = input;
   const spawn = input.spawn ?? nodeSpawn;
+  const cwd = input.cwd ?? room.projectPath;
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const started = Date.now();
 
@@ -210,9 +224,9 @@ export async function runTurn(
     try {
       result = await spawn(
         engine.command ?? engine.id,
-        engine.argv({ prompt, cwd: room.projectPath, model: member.model }),
+        engine.argv({ prompt, cwd, model: member.model, write: input.write }),
         prompt,
-        { cwd: room.projectPath, timeoutMs },
+        { cwd, timeoutMs },
       );
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error));
@@ -243,10 +257,23 @@ export async function runTurn(
     const reply = parseReply(parsedOutput.text);
     prose = reply.prose;
 
-    if (reply.data !== null) {
+    // A vote was asked for and none can be read: the same single retry a
+    // missing block gets, with copy that names the actual failure.
+    const voteUnreadable = input.voteOptions !== undefined
+      && reply.data !== null
+      && normaliseChoice(reply.data.vote, input.voteOptions) === null;
+
+    if (reply.data !== null && !voteUnreadable) {
+      // A member supplies replyTo itself and can claim any id, so an id that
+      // is not a message in this room is dropped rather than stored. Silently:
+      // it is a formatting slip, not something the human can act on.
+      const replyTo = reply.data.replyTo !== null
+        && messageExists(db, room.id, reply.data.replyTo)
+        ? reply.data.replyTo
+        : undefined;
       const message = appendMessage(db, {
         roomId: room.id, author: member.name, agentId: member.agentId,
-        text: prose, replyTo: reply.data.replyTo ?? undefined,
+        text: prose, replyTo,
       });
       recordTurn(db, {
         roomId: room.id, agentId: member.agentId, messageId: message.id,
@@ -257,7 +284,27 @@ export async function runTurn(
 
     if (attempt === 0) {
       retried = true;
-      prompt = `${basePrompt}\n\n---\n\n${STRICTER_REPROMPT}`;
+      prompt = `${basePrompt}\n\n---\n\n${voteUnreadable ? VOTE_REPROMPT : STRICTER_REPROMPT}`;
+      continue;
+    }
+
+    // Twice asked for a vote and still none readable. The prose is posted
+    // with whatever the block said; the orchestrator records an abstention,
+    // because an unreadable vote is a poll outcome, not a turn failure.
+    if (reply.data !== null) {
+      const replyTo = reply.data.replyTo !== null
+        && messageExists(db, room.id, reply.data.replyTo)
+        ? reply.data.replyTo
+        : undefined;
+      const message = appendMessage(db, {
+        roomId: room.id, author: member.name, agentId: member.agentId,
+        text: prose, replyTo,
+      });
+      recordTurn(db, {
+        roomId: room.id, agentId: member.agentId, messageId: message.id,
+        usage, ms: Date.now() - started, status: 'ok',
+      });
+      return { status: 'ok', message, usage, retried, data: reply.data, reason: null };
     }
   }
 

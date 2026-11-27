@@ -95,3 +95,17 @@ export function lastMessageIdBy(db: DatabaseSync, roomId: number, author: string
   ).get(roomId, author) as { last: number };
   return row.last;
 }
+
+/**
+ * Is `id` a message in this room?
+ *
+ * Scoped to the room on purpose. A member supplies `replyTo` itself and can
+ * claim any id it likes, so without this check a reply could be threaded
+ * under a message in somebody else's room.
+ */
+export function messageExists(db: DatabaseSync, roomId: number, id: number): boolean {
+  const row = db.prepare(
+    'SELECT 1 AS found FROM messages WHERE room_id = ? AND id = ? LIMIT 1',
+  ).get(roomId, id) as { found: number } | undefined;
+  return row !== undefined;
+}

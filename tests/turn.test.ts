@@ -163,3 +163,122 @@ test('a non-zero exit with nothing useful anywhere still names the binary', asyn
   const out = await runTurn(f.db, base(f, bare));
   assert.match(out.reason!, /exited with code 3/);
 });
+
+// ---- Task 6: worktrees, votes and threading -------------------------------
+
+import { appendMessage } from '../src/transcript.ts';
+import { VOTE_REPROMPT } from '../src/reply.ts';
+import { normaliseChoice } from '../src/polls.ts';
+import { ZERO_USAGE } from '../src/engines/types.ts';
+import type { RunArgs } from '../src/engines/types.ts';
+
+const voteBlock = (vote: string | null): string =>
+  `\n\n\`\`\`json\n{"mentions":[],"replyTo":null,"vote":${JSON.stringify(vote)}}\n\`\`\``;
+
+const blockWithNullVote = codexStdout(`I would wait.${voteBlock(null)}`);
+const blockWithApprove = codexStdout(`Ship it.${voteBlock('approve')}`);
+const blockWithNonsenseVote = codexStdout(`Maybe later.${voteBlock('maybe later')}`);
+
+const replyingTo = (id: number): string => codexStdout(
+  `Answering that.\n\n\`\`\`json\n{"mentions":[],"replyTo":${id},"vote":null}\n\`\`\``,
+);
+
+/** An adapter that records the RunArgs it was handed. */
+function recordingEngine(): EngineAdapter & { args: RunArgs[] } {
+  const args: RunArgs[] = [];
+  return {
+    id: 'codex',
+    args,
+    argv(a: RunArgs) { args.push(a); return ['exec']; },
+    parse: () => ({ text: `Fine.${BLOCK}`, usage: ZERO_USAGE }),
+  } as EngineAdapter & { args: RunArgs[] };
+}
+
+test('a turn runs in the cwd it was given, not the room project folder', async () => {
+  const f = fixture();
+  const spawn = recorder([okStdout]);
+  await runTurn(f.db, { ...base(f, spawn.fn), cwd: '/tmp/worktree' });
+  assert.equal(spawn.calls[0]!.cwd, '/tmp/worktree');
+});
+
+test('a turn with no cwd still runs in the room project folder', async () => {
+  const f = fixture();
+  const spawn = recorder([okStdout]);
+  await runTurn(f.db, base(f, spawn.fn));
+  assert.equal(spawn.calls[0]!.cwd, f.room.projectPath);
+});
+
+test('write and cwd are passed to the adapter, and write is false unless asked for', async () => {
+  const f = fixture();
+  const engine = recordingEngine();
+  const spawn = recorder([okStdout]);
+  await runTurn(f.db, { ...base(f, spawn.fn), engines: { codex: engine } });
+  assert.equal(engine.args[0]!.write, undefined);
+
+  await runTurn(f.db, {
+    ...base(f, spawn.fn), engines: { codex: engine }, write: true, cwd: '/tmp/worktree',
+  });
+  assert.equal(engine.args[1]!.write, true);
+  assert.equal(engine.args[1]!.cwd, '/tmp/worktree');
+});
+
+// Review Focus 4
+test('a reply with no usable vote is retried once with the vote re-prompt, then posted', async () => {
+  const f = fixture();
+  const spawn = recorder([blockWithNullVote, blockWithNullVote]);
+  const out = await runTurn(f.db, {
+    ...base(f, spawn.fn), voteOptions: ['approve', 'reject'],
+  });
+  assert.equal(spawn.calls.length, 2);
+  assert.ok(spawn.calls[1]!.stdin.includes(VOTE_REPROMPT));
+  assert.ok(!spawn.calls[1]!.stdin.includes(STRICTER_REPROMPT),
+    'the block was there; only the vote was missing');
+  assert.equal(out.status, 'ok');
+  assert.ok(out.message, 'the prose is still posted');
+  assert.equal(normaliseChoice(out.data!.vote, ['approve', 'reject']), null);
+});
+
+// Review Focus 4
+test('a vote outside the options is retried, then recorded as it was said', async () => {
+  const f = fixture();
+  const spawn = recorder([blockWithNonsenseVote, blockWithApprove]);
+  const out = await runTurn(f.db, {
+    ...base(f, spawn.fn), voteOptions: ['approve', 'reject'],
+  });
+  assert.equal(spawn.calls.length, 2);
+  assert.equal(out.data!.vote, 'approve');
+  assert.equal(out.retried, true);
+});
+
+test('a usable vote is not retried, and a vote is only required when options are given', async () => {
+  const f = fixture();
+  const withVote = recorder([blockWithApprove]);
+  await runTurn(f.db, { ...base(f, withVote.fn), voteOptions: ['approve', 'reject'] });
+  assert.equal(withVote.calls.length, 1);
+
+  const noOptions = recorder([blockWithNullVote]);
+  await runTurn(f.db, base(f, noOptions.fn));
+  assert.equal(noOptions.calls.length, 1);
+});
+
+// Review Focus 5
+test('a replyTo that is not a message in this room is dropped, not stored', async () => {
+  const f = fixture();
+  const otherRoom = createRoom(f.db,
+    { name: 'other', projectPath: process.cwd(), memberIds: [] });
+  const elsewhere = appendMessage(f.db,
+    { roomId: otherRoom.id, author: 'dillan', text: 'elsewhere' });
+
+  const out = await runTurn(f.db, base(f, recorder([replyingTo(elsewhere.id)]).fn));
+  assert.equal(out.message!.replyTo, null);
+
+  const absurd = await runTurn(f.db, base(f, recorder([replyingTo(999999)]).fn));
+  assert.equal(absurd.message!.replyTo, null);
+});
+
+test('a replyTo naming a real message in this room is kept', async () => {
+  const f = fixture();
+  const mine = appendMessage(f.db, { roomId: f.room.id, author: 'dillan', text: 'question' });
+  const out = await runTurn(f.db, base(f, recorder([replyingTo(mine.id)]).fn));
+  assert.equal(out.message!.replyTo, mine.id);
+});

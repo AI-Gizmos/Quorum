@@ -3,7 +3,9 @@ import assert from 'node:assert';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, migrate } from '../src/db.ts';
 import { createRoom, type Room } from '../src/rooms.ts';
-import { appendMessage, messagesAfter, lastMessageIdBy } from '../src/transcript.ts';
+import {
+  appendMessage, lastMessageIdBy, messageExists, messagesAfter,
+} from '../src/transcript.ts';
 
 function fresh(): DatabaseSync {
   const db = openDb(':memory:');
@@ -51,4 +53,14 @@ test('rooms do not see each other messages', () => {
   assert.deepEqual(messagesAfter(db, a.id, 0).map(m => m.text), ['in a']);
   assert.equal(lastMessageIdBy(db, b.id, 'dillan'),
     messagesAfter(db, b.id, 0)[0]!.id);
+});
+
+test('messageExists is scoped to the room and false for an invented id', () => {
+  const db = fresh();
+  const a = room(db);
+  const b = room(db);
+  const mine = appendMessage(db, { roomId: a.id, author: 'dillan', text: 'one' });
+  assert.equal(messageExists(db, a.id, mine.id), true);
+  assert.equal(messageExists(db, b.id, mine.id), false);
+  assert.equal(messageExists(db, a.id, 999999), false);
 });
