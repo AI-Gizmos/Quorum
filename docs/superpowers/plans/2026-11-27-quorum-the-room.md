@@ -906,7 +906,7 @@ State plainly that every turn spends the member's subscription allowance, that c
 - [ ] **Step 2: Verify from a clean clone**
 
 ```bash
-cd "$(mktemp -d)" && git clone /Users/dillan/claude/ai-gizmos/Quorum q && cd q
+cd "$(mktemp -d)" && git clone <path-to-this-repo> q && cd q
 npm install && npm test && npm run typecheck
 ```
 Expected: dependencies install, every test passes, typecheck is clean.
