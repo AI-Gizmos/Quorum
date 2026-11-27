@@ -1,0 +1,165 @@
+import { spawn } from 'node:child_process';
+
+/**
+ * Every git invocation Quorum makes.
+ *
+ * Split into an injectable `GitFn` and the functions that use it for the
+ * same reason plan 1 split `SpawnFn` out of `runTurn`: a unit test can pin
+ * the exact argv and the exact failure without a repository on disk, and the
+ * real thing gets its own integration test. `nodeGit` is the only place in
+ * the codebase that spawns `git`.
+ */
+
+export type GitResult = {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+};
+
+export type GitFn = (cwd: string, args: string[]) => Promise<GitResult>;
+
+/**
+ * The most diff Quorum will put in front of a member.
+ *
+ * Every reviewer pays for the whole artifact in its prompt, every cycle, so
+ * an uncapped diff is an uncapped bill. 64KB is roughly 16k tokens — about a
+ * third of a stripped Claude turn's floor, and five times the 12.5KB diff
+ * the spike measured a real three-member review over.
+ */
+export const MAX_DIFF_BYTES = 64_000;
+
+/**
+ * Run git for real.
+ *
+ * Every stream gets an error listener, and so does the child. Plan 1's turn
+ * integration test established what a missing one costs: an unhandled stream
+ * error is an uncaught exception that takes down the server, the database
+ * handle and every open event stream with it. Nothing is written to stdin —
+ * git is never asked for input here, so the pipe stays closed.
+ */
+export const nodeGit: GitFn = (cwd, args) =>
+  new Promise(resolve => {
+    const child = spawn('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const settle = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      resolve({ stdout, stderr, code });
+    };
+
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stdout.on('error', () => { /* the child closed its end */ });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stderr.on('error', () => { /* likewise */ });
+
+    child.on('error', error => {
+      stderr += error instanceof Error ? error.message : String(error);
+      settle(null);
+    });
+    child.on('close', code => settle(code));
+  });
+
+/** The last non-empty line of a stream: git puts hints before the fatal. */
+function lastLine(text: string): string {
+  const lines = text.trim().split('\n').filter(line => line.trim() !== '');
+  return lines[lines.length - 1]?.trim() ?? '';
+}
+
+/**
+ * Run one git command, returning its trimmed stdout.
+ *
+ * Throws the last stderr line, which is the sentence git wrote for a human;
+ * everything above it is usually a hint about a situation we are not in.
+ */
+export async function git(cwd: string, args: string[], run: GitFn = nodeGit): Promise<string> {
+  const result = await run(cwd, args);
+  if (result.code !== 0) {
+    throw new Error(lastLine(result.stderr) || `git ${args.join(' ')} failed`);
+  }
+  return result.stdout.trim();
+}
+
+/**
+ * Refuse a folder that cannot hold a worktree, in words a human can act on.
+ *
+ * A repository with no commits is the second case and needs its own message:
+ * `git worktree add` fails there with "invalid reference", which tells the
+ * owner of a freshly `git init`-ed folder nothing about what to do next.
+ */
+export async function assertRepo(cwd: string, run: GitFn = nodeGit): Promise<void> {
+  try {
+    await git(cwd, ['rev-parse', '--is-inside-work-tree'], run);
+  } catch {
+    throw new Error(`project path is not a git repository: ${cwd}`);
+  }
+  try {
+    await git(cwd, ['rev-parse', '--verify', 'HEAD'], run);
+  } catch {
+    throw new Error(`project path has no commits yet: ${cwd}`);
+  }
+}
+
+/** The branch checked out in `cwd`. A room's integration branch. */
+export function currentBranch(cwd: string, run: GitFn = nodeGit): Promise<string> {
+  return git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], run);
+}
+
+/** True when nothing is staged, modified or untracked. */
+export async function isClean(cwd: string, run: GitFn = nodeGit): Promise<boolean> {
+  return (await git(cwd, ['status', '--porcelain'], run)) === '';
+}
+
+/** Cut a diff at a line boundary, saying so where the member can see it. */
+function truncate(diff: string): string {
+  if (Buffer.byteLength(diff) <= MAX_DIFF_BYTES) return diff;
+  const cut = diff.slice(0, MAX_DIFF_BYTES);
+  const atLine = cut.slice(0, cut.lastIndexOf('\n') + 1) || cut;
+  return `${atLine}\n[... diff truncated at ${MAX_DIFF_BYTES} bytes ...]`;
+}
+
+/**
+ * The diff a ref means for review.
+ *
+ * A range is what the human typed, so it is passed through. A plain ref is a
+ * branch proposed for review, which means what it adds relative to the
+ * integration branch — `--merge-base`, not a two-dot diff, so unrelated
+ * commits on the integration side do not show up as removals. When that
+ * comes back empty the ref is already an ancestor of HEAD, so the human
+ * means that commit itself, and the fallback shows it.
+ */
+export async function diffRef(cwd: string, ref: string, run: GitFn = nodeGit): Promise<string> {
+  if (ref.includes('..')) {
+    return truncate(await git(cwd, ['diff', '--no-color', ref], run));
+  }
+  const fromMergeBase = await git(cwd, ['diff', '--no-color', '--merge-base', 'HEAD', ref], run);
+  if (fromMergeBase !== '') return truncate(fromMergeBase);
+  return truncate(await git(cwd, ['show', '--patch', '--no-color', ref], run));
+}
+
+/**
+ * Merge a member's branch into the tree at `cwd`.
+ *
+ * On failure the merge is aborted before returning, so the integration tree
+ * is never left mid-merge for the human to discover. `--abort`'s own exit
+ * code is ignored: if there was nothing to abort, there is nothing to fix.
+ * `--no-ff` keeps a merge commit per approved change, which is what makes
+ * the decision record line up with history.
+ */
+export async function mergeBranch(
+  cwd: string,
+  input: { branch: string; message: string },
+  run: GitFn = nodeGit,
+): Promise<{ merged: boolean; conflict: string | null }> {
+  const result = await run(cwd, ['merge', '--no-ff', '-m', input.message, input.branch]);
+  if (result.code === 0) return { merged: true, conflict: null };
+
+  const conflict = [result.stdout.trim(), result.stderr.trim()]
+    .filter(text => text !== '')
+    .join('\n') || `merging ${input.branch} failed`;
+  await run(cwd, ['merge', '--abort']);
+  return { merged: false, conflict };
+}

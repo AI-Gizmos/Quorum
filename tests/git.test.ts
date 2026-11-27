@@ -1,0 +1,109 @@
+import { test } from 'node:test';
+import assert from 'node:assert';
+import {
+  MAX_DIFF_BYTES, assertRepo, diffRef, git, isClean, mergeBranch,
+} from '../src/git.ts';
+import type { GitFn, GitResult } from '../src/git.ts';
+
+type Call = { cwd: string; args: string[] };
+
+/** A GitFn that answers every invocation the same way, recording the calls. */
+function fakeGit(result: GitResult): GitFn & { calls: Call[] } {
+  const calls: Call[] = [];
+  const run = (async (cwd: string, args: string[]) => {
+    calls.push({ cwd, args });
+    return result;
+  }) as GitFn & { calls: Call[] };
+  run.calls = calls;
+  return run;
+}
+
+/** A GitFn that answers each invocation in turn, then repeats the last. */
+function fakeGitSequence(results: GitResult[]): GitFn & { calls: Call[] } {
+  const calls: Call[] = [];
+  const run = (async (cwd: string, args: string[]) => {
+    const result = results[Math.min(calls.length, results.length - 1)]!;
+    calls.push({ cwd, args });
+    return result;
+  }) as GitFn & { calls: Call[] };
+  run.calls = calls;
+  return run;
+}
+
+const ok = (stdout: string): GitResult => ({ stdout, stderr: '', code: 0 });
+
+test('git throws the last stderr line, not the whole stream', async () => {
+  const run = fakeGit({ stdout: '', stderr: 'hint: something\nfatal: bad revision\n', code: 128 });
+  await assert.rejects(() => git('/tmp', ['rev-parse', 'nope'], run), /fatal: bad revision/);
+});
+
+test('git returns trimmed stdout on success', async () => {
+  assert.equal(await git('/tmp', ['rev-parse', 'HEAD'], fakeGit(ok('abc123\n'))), 'abc123');
+});
+
+test('a non-zero exit with an empty stderr still names the command', async () => {
+  await assert.rejects(
+    () => git('/tmp', ['merge', 'x'], fakeGit({ stdout: '', stderr: '', code: 1 })),
+    /merge x/,
+  );
+});
+
+test('assertRepo names the two ways a folder can fail to be usable', async () => {
+  await assert.rejects(
+    () => assertRepo('/tmp/x', fakeGit({ stdout: '', stderr: 'fatal: not a git repository', code: 128 })),
+    /not a git repository/);
+  await assert.rejects(
+    () => assertRepo('/tmp/x', fakeGitSequence([
+      { stdout: 'true', stderr: '', code: 0 },
+      { stdout: '', stderr: 'fatal: needed a single revision', code: 128 },
+    ])),
+    /has no commits yet/);
+});
+
+test('isClean reads the porcelain status, not the exit code', async () => {
+  assert.equal(await isClean('/tmp', fakeGit(ok('\n'))), true);
+  assert.equal(await isClean('/tmp', fakeGit(ok(' M a.txt\n'))), false);
+});
+
+test('a diff larger than the cap is truncated with a marker, not sent whole', async () => {
+  const huge = 'diff --git a/x b/x\n' + 'x'.repeat(MAX_DIFF_BYTES * 2);
+  const out = await diffRef('/tmp', 'HEAD', fakeGit(ok(huge)));
+  assert.ok(out.length < MAX_DIFF_BYTES + 200);
+  assert.match(out, /truncated/i);
+});
+
+test('a range is passed to git diff unchanged, and a plain ref goes through the merge base', async () => {
+  const range = fakeGit(ok('diff --git a/x b/x\n'));
+  await diffRef('/tmp', 'main..feature', range);
+  assert.deepEqual(range.calls[0]!.args, ['diff', '--no-color', 'main..feature']);
+
+  const plain = fakeGit(ok('diff --git a/x b/x\n'));
+  await diffRef('/tmp', 'feature', plain);
+  assert.deepEqual(plain.calls[0]!.args,
+    ['diff', '--no-color', '--merge-base', 'HEAD', 'feature']);
+});
+
+test('an empty merge-base diff falls back to the commit own patch', async () => {
+  const run = fakeGitSequence([ok('\n'), ok('diff --git a/x b/x\n+one')]);
+  const out = await diffRef('/tmp', 'abc123', run);
+  assert.deepEqual(run.calls[1]!.args, ['show', '--patch', '--no-color', 'abc123']);
+  assert.match(out, /\+one/);
+});
+
+test('a merge that conflicts reports the conflict and aborts', async () => {
+  const run = fakeGitSequence([
+    { stdout: '', stderr: 'CONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed', code: 1 },
+    { stdout: '', stderr: '', code: 0 },
+  ]);
+  const out = await mergeBranch('/tmp', { branch: 'quorum/nadia', message: 'm' }, run);
+  assert.equal(out.merged, false);
+  assert.match(out.conflict!, /Merge conflict in a.txt/);
+  assert.deepEqual(run.calls[1]!.args, ['merge', '--abort']);
+});
+
+test('a merge that succeeds reports merged with no conflict', async () => {
+  const run = fakeGit(ok('Merge made by the recursive strategy.'));
+  const out = await mergeBranch('/tmp', { branch: 'quorum/nadia', message: 'take it' }, run);
+  assert.deepEqual(out, { merged: true, conflict: null });
+  assert.deepEqual(run.calls[0]!.args, ['merge', '--no-ff', '-m', 'take it', 'quorum/nadia']);
+});
