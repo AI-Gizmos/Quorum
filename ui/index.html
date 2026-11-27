@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quorum</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>Quorum</h1>
+  <nav>
+    <button data-view="rooms" aria-current="true">Rooms</button>
+    <button data-view="agents">Agents</button>
+    <button data-view="new-room">New room</button>
+  </nav>
+</header>
+
+<main>
+  <section data-view="rooms">
+    <h2>Rooms</h2>
+    <div id="room-list" class="row"></div>
+    <p class="hint">A room is a project folder plus the members you picked for it.</p>
+  </section>
+
+  <section data-view="agents" hidden>
+    <h2>Agents</h2>
+    <p class="hint">
+      Members are launched with a stripped configuration and a pinned model on purpose —
+      a default-configured turn costs roughly twice the tokens, every turn.
+    </p>
+    <form id="import-agent">
+      <label>Friendly name <input name="name" placeholder="Nadia (defaults to the model name)"></label>
+      <label>Engine
+        <select name="engine">
+          <option value="claude">claude</option>
+          <option value="codex">codex</option>
+        </select>
+      </label>
+      <label>Model <input name="model" required placeholder="sonnet-5-5"></label>
+      <label>Persona <textarea name="persona" rows="2" placeholder="What this member cares about."></textarea></label>
+      <button type="submit">Import</button>
+    </form>
+    <ul id="agent-list"></ul>
+  </section>
+
+  <section data-view="new-room" hidden>
+    <h2>New room</h2>
+    <form id="new-room">
+      <label>Name <input name="name" required placeholder="keysmith"></label>
+      <label>Project folder <input name="projectPath" required placeholder="/path/to/your/project"></label>
+      <fieldset>
+        <legend>Members</legend>
+        <button type="button" id="select-all">Select all</button>
+        <div id="member-picker" class="row"></div>
+      </fieldset>
+      <button type="submit">Create</button>
+    </form>
+  </section>
+
+  <section data-view="room" hidden>
+    <h2>Room <small>turns this round: <span id="turn-count">0</span></small></h2>
+    <div id="notices" hidden></div>
+    <div id="transcript"></div>
+    <div id="hints" class="row"></div>
+    <div class="composer">
+      <textarea id="composer" rows="2" placeholder="@someone — members only answer when tagged"></textarea>
+      <button id="send">Send</button>
+    </div>
+  </section>
+</main>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

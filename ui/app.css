@@ -1,0 +1,128 @@
+:root {
+  --bg: #fbfaf8;
+  --panel: #ffffff;
+  --ink: #1b1a18;
+  --muted: #6c6a66;
+  --line: #e4e1dc;
+  --accent: #2f6f5e;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181a;
+    --panel: #1f2023;
+    --ink: #eceae6;
+    --muted: #9a9892;
+    --line: #2e3034;
+    --accent: #6fcdb4;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.55 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  gap: 1.5rem;
+  padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 { font-size: 1.1rem; margin: 0; letter-spacing: 0.02em; }
+h2 { font-size: 1rem; margin: 0 0 0.75rem; font-weight: 600; }
+h2 small { font-weight: 400; color: var(--muted); margin-left: 0.5rem; }
+
+nav { display: flex; gap: 0.25rem; }
+
+nav button {
+  background: none;
+  border: 0;
+  color: var(--muted);
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+
+nav button[aria-current="true"] { background: var(--panel); color: var(--ink); }
+
+main { max-width: 56rem; margin: 0 auto; padding: 1.5rem; }
+
+.hint { color: var(--muted); font-size: 0.875rem; max-width: 46rem; }
+
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+form { display: grid; gap: 0.75rem; max-width: 34rem; margin-bottom: 1.5rem; }
+label { display: grid; gap: 0.25rem; font-size: 0.875rem; color: var(--muted); }
+fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; }
+legend { color: var(--muted); font-size: 0.875rem; padding: 0 0.3rem; }
+
+input, textarea, select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+}
+
+button[type="submit"], #send, #select-all, #room-list button, #hints button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 0.45rem 0.8rem;
+}
+
+button[type="submit"], #send {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--bg);
+  font-weight: 500;
+}
+
+#hints button { color: var(--accent); padding: 0.2rem 0.5rem; font-size: 0.875rem; }
+
+ul { list-style: none; padding: 0; display: grid; gap: 0.4rem; }
+li { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+
+#transcript {
+  display: grid;
+  gap: 0.9rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1rem;
+  min-height: 18rem;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.message { display: grid; gap: 0.15rem; }
+.message .author { font-weight: 600; font-size: 0.8rem; letter-spacing: 0.02em; }
+.message p { margin: 0; white-space: pre-wrap; }
+
+/* A budget refusal is not something a member said, so it never looks like one. */
+#notices {
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+#notices p { margin: 0.15rem 0; }
+
+.composer { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
+.composer textarea { flex: 1; resize: vertical; }

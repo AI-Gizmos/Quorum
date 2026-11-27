@@ -41,6 +41,10 @@ after(() => {
   server.close();
 });
 
+async function getJson<T>(path: string): Promise<T> {
+  return await (await fetch(`${base}${path}`)).json() as T;
+}
+
 function post(path: string, body: unknown): Promise<Response> {
   return fetch(`${base}${path}`, {
     method: 'POST',
@@ -52,7 +56,9 @@ function post(path: string, body: unknown): Promise<Response> {
 test('a posted message returns the message, its turns and any notices', async () => {
   const res = await post(`/api/rooms/${roomId}/messages`, { author: 'dillan', text: '@Nadia hi' });
   assert.equal(res.status, 200);
-  const body = await res.json();
+  const body = await res.json() as {
+    message: { text: string }; turns: unknown[]; notices: unknown[];
+  };
   assert.equal(body.message.text, '@Nadia hi');
   assert.equal(body.turns.length, 1);
   assert.ok(Array.isArray(body.notices));
@@ -61,7 +67,7 @@ test('a posted message returns the message, its turns and any notices', async ()
 test('creating a room with a bad path is a 400 carrying the reason', async () => {
   const res = await post('/api/rooms', { name: 'x', projectPath: '/nope', memberIds: [] });
   assert.equal(res.status, 400);
-  assert.match((await res.json()).error, /does not exist/);
+  assert.match((await res.json() as { error: string }).error, /does not exist/);
 });
 
 test('the stream emits a message event when the room gains a message', async () => {
@@ -96,25 +102,24 @@ test('the stream emits a message event when the room gains a message', async () 
 test('the agent and room listings round-trip through the api', async () => {
   const created = await post('/api/agents', { engine: 'claude', model: 'sonnet-5-5', name: 'Ada' });
   assert.equal(created.status, 200);
-  const agents = await (await fetch(`${base}/api/agents`)).json();
-  assert.ok(agents.some((a: { name: string }) => a.name === 'Ada'));
-  const renamed = await fetch(`${base}/api/agents/${(await created.json()).id}`, {
+  const agents = await getJson<{ name: string }[]>('/api/agents');
+  assert.ok(agents.some(a => a.name === 'Ada'));
+  const { id } = await created.json() as { id: number };
+  const renamed = await fetch(`${base}/api/agents/${id}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: 'Ada Lovelace' }),
   });
-  assert.equal((await renamed.json()).name, 'Ada Lovelace');
-  const rooms = await (await fetch(`${base}/api/rooms`)).json();
-  assert.equal(rooms.length, 1);
-  const messages = await (await fetch(`${base}/api/rooms/${roomId}/messages`)).json();
-  assert.ok(messages.length > 0);
+  assert.equal((await renamed.json() as { name: string }).name, 'Ada Lovelace');
+  assert.equal((await getJson<unknown[]>('/api/rooms')).length, 1);
+  assert.ok((await getJson<unknown[]>(`/api/rooms/${roomId}/messages`)).length > 0);
 });
 
 test('a duplicate agent name is a 400, and an unknown route is a 404', async () => {
   await post('/api/agents', { engine: 'codex', model: 'gpt-5-codex', name: 'Dup' });
   const again = await post('/api/agents', { engine: 'codex', model: 'gpt-5-codex', name: 'Dup' });
   assert.equal(again.status, 400);
-  assert.match((await again.json()).error, /already in use/);
+  assert.match((await again.json() as { error: string }).error, /already in use/);
   assert.equal((await fetch(`${base}/api/nothing-here`)).status, 404);
 });
 
