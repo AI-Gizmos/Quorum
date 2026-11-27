@@ -11,8 +11,13 @@ import { createRoom, listRooms } from './rooms.ts';
 import { messagesAfter } from './transcript.ts';
 import { claudeEngine } from './engines/claude.ts';
 import { codexEngine } from './engines/codex.ts';
-import type { Deps, RoomEvent } from './router.ts';
+import type { RoomEvent } from './router.ts';
 import { postHumanMessage } from './router.ts';
+import { getArtifact, listArtifacts } from './artifacts.ts';
+import { searchDecisions } from './polls.ts';
+import type { ReviewDeps } from './review.ts';
+import { handleCommand, humanDecision, parseCommand, proposeArtifact, runReview } from './review.ts';
+import { roomMembers } from './rooms.ts';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const MAX_BODY_BYTES = 1_000_000;
@@ -77,6 +82,13 @@ function crossOriginRefusal(
   return null;
 }
 
+/** An artifact, or a thrown Error the handler turns into a 400. */
+function getArtifactOr404(db: DatabaseSync, id: number): { roomId: number } {
+  const artifact = getArtifact(db, id);
+  if (!artifact) throw new Error(`no artifact with id ${id}`);
+  return artifact;
+}
+
 function json(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -124,9 +136,9 @@ function serveStatic(res: http.ServerResponse, urlPath: string): void {
   });
 }
 
-export function createServer(db: DatabaseSync, deps: Deps): http.Server {
+export function createServer(db: DatabaseSync, deps: ReviewDeps): http.Server {
   const rooms = new Rooms();
-  const withEvents: Deps = {
+  const withEvents: ReviewDeps = {
     ...deps,
     onEvent: (roomId, event) => {
       deps.onEvent?.(roomId, event);
@@ -194,14 +206,68 @@ export function createServer(db: DatabaseSync, deps: Deps): http.Server {
       if (method === 'GET') return json(res, 200, messagesAfter(db, roomId, 0));
       if (method === 'POST') {
         const body = await readJson(req);
-        const result = await postHumanMessage(db, {
-          roomId,
-          author: String(body.author ?? 'you'),
-          text: String(body.text ?? ''),
-          deps: withEvents,
-        });
+        const text = String(body.text ?? '');
+        const author = String(body.author ?? 'you');
+        // A slash command is an orchestrated round, not mention routing: the
+        // composer is the only place a human types, so it has to carry both.
+        const result = parseCommand(text)
+          ? await handleCommand(db, { roomId, author, text, deps: withEvents })
+          : await postHumanMessage(db, { roomId, author, text, deps: withEvents });
         return json(res, 200, result);
       }
+    }
+
+    // The room's own members, which is what the composer autocompletes from.
+    // Offering every registered agent suggests names that cannot answer here.
+    if (parts[1] === 'rooms' && parts.length === 4 && parts[3] === 'members' && method === 'GET') {
+      return json(res, 200, roomMembers(db, Number(parts[2])));
+    }
+
+    if (parts[1] === 'rooms' && parts.length === 4 && parts[3] === 'artifacts') {
+      const roomId = Number(parts[2]);
+      if (method === 'GET') return json(res, 200, listArtifacts(db, roomId));
+      if (method === 'POST') {
+        const body = await readJson(req);
+        const artifact = await proposeArtifact(db, {
+          roomId,
+          title: String(body.title ?? body.ref ?? 'untitled'),
+          ref: body.ref === undefined ? null : String(body.ref),
+          diff: body.diff === undefined ? null : String(body.diff),
+          branch: body.branch === undefined ? null : String(body.branch),
+          proposerAgentId: body.proposerAgentId === undefined
+            ? null
+            : Number(body.proposerAgentId),
+          git: withEvents.git,
+        });
+        rooms.send(roomId, { type: 'artifact', artifact });
+        return json(res, 200, artifact);
+      }
+    }
+
+    if (parts[1] === 'rooms' && parts.length === 4 && parts[3] === 'decisions' && method === 'GET') {
+      return json(res, 200, searchDecisions(db, {
+        roomId: Number(parts[2]),
+        query: url.searchParams.get('q') ?? undefined,
+      }));
+    }
+
+    if (parts[1] === 'artifacts' && parts.length === 4 && parts[3] === 'review' && method === 'POST') {
+      await readJson(req);
+      const artifactId = Number(parts[2]);
+      const artifact = getArtifactOr404(db, artifactId);
+      return json(res, 200, await runReview(db, {
+        roomId: artifact.roomId, artifactId, deps: withEvents,
+      }));
+    }
+
+    if (parts[1] === 'polls' && parts.length === 4 && parts[3] === 'decision' && method === 'POST') {
+      const body = await readJson(req);
+      return json(res, 200, await humanDecision(db, {
+        pollId: Number(parts[2]),
+        choice: String(body.choice ?? ''),
+        reason: body.reason === undefined ? undefined : String(body.reason),
+        deps: withEvents,
+      }));
     }
 
     if (parts[1] === 'rooms' && parts.length === 4 && parts[3] === 'stream' && method === 'GET') {
