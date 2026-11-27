@@ -43,6 +43,14 @@ const SCHEMA: readonly string[] = [
      status TEXT NOT NULL,
      created_at TEXT NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS worktrees (
+     room_id INTEGER NOT NULL REFERENCES rooms(id),
+     agent_id INTEGER NOT NULL REFERENCES agents(id),
+     path TEXT NOT NULL,
+     branch TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     PRIMARY KEY (room_id, agent_id)
+   )`,
 ];
 
 /** Open a Quorum database. Pass ':memory:' for a throwaway one. */
