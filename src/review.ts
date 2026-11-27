@@ -275,13 +275,13 @@ async function integrate(
   session: Session,
   artifact: Artifact,
   poll: Poll,
-): Promise<{ merged: boolean; conflict: string | null }> {
+): Promise<{ merged: boolean; conflict: string | null; error: string | null }> {
   const run = session.deps.git ?? nodeGit;
   const { db, room } = session;
 
   return withMergeLock(room.id, async () => {
     if (!await isClean(room.projectPath, run)) {
-      return { merged: false, conflict: null };
+      return { merged: false, conflict: null, error: null };
     }
     const result = await mergeBranch(
       room.projectPath,
@@ -504,6 +504,15 @@ async function round(session: Session, proposedArtifact: Artifact): Promise<Revi
     close(session, poll, `merged ${artifact.branch} into ${integration}`);
     return finish(session, move(session, artifact.id, 'merged'));
   }
+  if (result.error !== null) {
+    // Git could not merge for a reason that has nothing to do with the
+    // change. Asking the proposer to rework it would spend a cycle on the
+    // environment and hand it an objection nobody made.
+    notice(session, `the merge could not run, so nothing was merged; `
+      + `this one is yours to fix:\n${result.error}`);
+    close(session, poll, `approved but could not be merged: ${result.error.split('\n').pop()}`);
+    return finish(session, move(session, artifact.id, 'escalated'));
+  }
   if (result.conflict === null) {
     notice(session, 'the project folder has uncommitted changes, so nothing was merged; '
       + 'it is yours to decide');
@@ -602,9 +611,11 @@ export async function humanDecision(
     notice(session, `merged ${artifact.branch} into ${integration} on your decision`);
     return finish(session, move(session, artifact.id, 'merged'));
   }
-  notice(session, result.conflict === null
-    ? 'the project folder has uncommitted changes, so nothing was merged'
-    : `the merge conflicted, so nothing was merged:\n${result.conflict}`);
+  notice(session, result.conflict !== null
+    ? `the merge conflicted, so nothing was merged:\n${result.conflict}`
+    : result.error !== null
+      ? `the merge could not run, so nothing was merged:\n${result.error}`
+      : 'the project folder has uncommitted changes, so nothing was merged');
   return finish(session, move(session, artifact.id, 'rejected'));
 }
 

@@ -32,6 +32,7 @@ type GitRecorder = GitFn & { calls: string[][] };
 function fakeGit(options: {
   dirty?: boolean;
   conflict?: boolean;
+  mergeError?: string;
   diff?: string;
   slowMerge?: boolean;
 } = {}): GitRecorder {
@@ -49,6 +50,7 @@ function fakeGit(options: {
     }
     if (cmd === 'merge' && args[1] === '--no-ff') {
       if (options.slowMerge) await new Promise(resolve => setTimeout(resolve, 20));
+      if (options.mergeError) return { stdout: '', stderr: options.mergeError, code: 128 };
       return options.conflict
         ? { stdout: '', stderr: 'CONFLICT (content): Merge conflict in a.txt', code: 1 }
         : ok('Merge made.');
@@ -195,6 +197,22 @@ test('a dirty integration tree refuses the merge and escalates rather than forci
   assert.ok(res.notices.some(n => /uncommitted changes/.test(n)));
   assert.ok(!b.git.calls.some(args => args[0] === 'merge'), 'nothing was merged');
   assert.match(res.polls[0]!.outcome!, /uncommitted/);
+});
+
+// Found by running the real thing against a repository with no git identity.
+test('a merge that could not run at all escalates instead of inventing an objection', async () => {
+  const f = fixture();
+  const b = deps({ Ada: [APPROVE], Rex: [APPROVE], Nadia: [null] },
+    { mergeError: 'fatal: unable to auto-detect email address' });
+  const artifact = await proposed(f, b);
+  const res = await runReview(f.db, { roomId: f.room.id, artifactId: artifact.id, deps: b.deps });
+
+  assert.equal(res.artifact.state, 'escalated');
+  assert.equal(b.spawn.calls.filter(c => c.name === 'Nadia').length, 0,
+    'no rework turn: there is nothing for the proposer to fix');
+  assert.ok(res.notices.some(n => /auto-detect email address/.test(n)),
+    'the git error reaches the human verbatim');
+  assert.match(res.polls[0]!.outcome!, /could not be merged|not merged/);
 });
 
 test('a rejection reworks the proposer in its own worktree and re-votes by itself', async () => {

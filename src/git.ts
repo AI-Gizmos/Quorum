@@ -140,26 +140,42 @@ export async function diffRef(cwd: string, ref: string, run: GitFn = nodeGit): P
   return truncate(await git(cwd, ['show', '--patch', '--no-color', ref], run));
 }
 
+/** Did this merge fail because the content disagreed, or for another reason? */
+function looksLikeConflict(output: string): boolean {
+  return /^CONFLICT|Automatic merge failed|fix conflicts|Merge conflict in /m.test(output);
+}
+
 /**
  * Merge a member's branch into the tree at `cwd`.
  *
- * On failure the merge is aborted before returning, so the integration tree
- * is never left mid-merge for the human to discover. `--abort`'s own exit
- * code is ignored: if there was nothing to abort, there is nothing to fix.
- * `--no-ff` keeps a merge commit per approved change, which is what makes
- * the decision record line up with history.
+ * Three outcomes, not two, and the third was found by running this against a
+ * repository with no configured git identity: the merge failed with
+ * "Please tell me who you are", which — reported as a conflict — sent the
+ * proposing member off to resolve a conflict that did not exist and spent a
+ * rework cycle on the environment. A failure that is not a conflict is the
+ * human's to fix, so it comes back as `error` and nobody is asked to rework
+ * anything.
+ *
+ * On any failure the merge is aborted before returning, so the integration
+ * tree is never left mid-merge for the human to discover. `--abort`'s own
+ * exit code is ignored: if there was nothing to abort, there is nothing to
+ * fix. `--no-ff` keeps a merge commit per approved change, which is what
+ * makes the decision record line up with history.
  */
 export async function mergeBranch(
   cwd: string,
   input: { branch: string; message: string },
   run: GitFn = nodeGit,
-): Promise<{ merged: boolean; conflict: string | null }> {
+): Promise<{ merged: boolean; conflict: string | null; error: string | null }> {
   const result = await run(cwd, ['merge', '--no-ff', '-m', input.message, input.branch]);
-  if (result.code === 0) return { merged: true, conflict: null };
+  if (result.code === 0) return { merged: true, conflict: null, error: null };
 
-  const conflict = [result.stdout.trim(), result.stderr.trim()]
+  const output = [result.stdout.trim(), result.stderr.trim()]
     .filter(text => text !== '')
     .join('\n') || `merging ${input.branch} failed`;
   await run(cwd, ['merge', '--abort']);
-  return { merged: false, conflict };
+
+  return looksLikeConflict(output)
+    ? { merged: false, conflict: output, error: null }
+    : { merged: false, conflict: null, error: output };
 }

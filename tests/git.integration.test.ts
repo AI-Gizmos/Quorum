@@ -78,7 +78,7 @@ test('a real merge lands the branch it was given', async () => {
   await run(repo, ['checkout', 'main']);
 
   const merged = await mergeBranch(repo, { branch: 'feature', message: 'merge feature' }, identityGit);
-  assert.deepEqual(merged, { merged: true, conflict: null });
+  assert.deepEqual(merged, { merged: true, conflict: null, error: null });
   assert.equal(fs.readFileSync(path.join(repo, 'b.txt'), 'utf8'), 'from the branch\n');
   fs.rmSync(repo, { recursive: true, force: true });
 });
@@ -96,6 +96,7 @@ test('a real merge conflict reports it and leaves no merge in progress', async (
   const out = await mergeBranch(repo, { branch: 'feature', message: 'merge feature' }, identityGit);
   assert.equal(out.merged, false);
   assert.match(out.conflict!, /a\.txt/);
+  assert.equal(out.error, null, 'a real conflict is a conflict, not an error');
   assert.equal(await isClean(repo), true, 'merge --abort ran');
   assert.equal(await run(repo, ['rev-parse', 'HEAD']), headBefore);
   fs.rmSync(repo, { recursive: true, force: true });

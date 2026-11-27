@@ -98,12 +98,29 @@ test('a merge that conflicts reports the conflict and aborts', async () => {
   const out = await mergeBranch('/tmp', { branch: 'quorum/nadia', message: 'm' }, run);
   assert.equal(out.merged, false);
   assert.match(out.conflict!, /Merge conflict in a.txt/);
+  assert.equal(out.error, null);
   assert.deepEqual(run.calls[1]!.args, ['merge', '--abort']);
+});
+
+test('a merge that fails for a reason that is not a conflict says so separately', async () => {
+  // Found by running the real thing: a repository with no configured git
+  // identity fails the merge with "Committer identity unknown". Reported as a
+  // conflict, that sends the proposing member off to resolve a conflict that
+  // does not exist, and the room spends a rework cycle on the environment.
+  const run = fakeGitSequence([
+    { stdout: '', stderr: '*** Please tell me who you are.\nfatal: unable to auto-detect email address', code: 128 },
+    { stdout: '', stderr: '', code: 0 },
+  ]);
+  const out = await mergeBranch('/tmp', { branch: 'quorum/nadia', message: 'm' }, run);
+  assert.equal(out.merged, false);
+  assert.equal(out.conflict, null, 'not a conflict');
+  assert.match(out.error!, /unable to auto-detect email address/);
+  assert.deepEqual(run.calls[1]!.args, ['merge', '--abort'], 'still left no merge in progress');
 });
 
 test('a merge that succeeds reports merged with no conflict', async () => {
   const run = fakeGit(ok('Merge made by the recursive strategy.'));
   const out = await mergeBranch('/tmp', { branch: 'quorum/nadia', message: 'take it' }, run);
-  assert.deepEqual(out, { merged: true, conflict: null });
+  assert.deepEqual(out, { merged: true, conflict: null, error: null });
   assert.deepEqual(run.calls[0]!.args, ['merge', '--no-ff', '-m', 'take it', 'quorum/nadia']);
 });
