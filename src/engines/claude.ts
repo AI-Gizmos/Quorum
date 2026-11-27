@@ -55,15 +55,21 @@ export const claudeEngine: EngineAdapter = {
 
   argv(args: RunArgs): string[] {
     // No --resume and no --continue: every turn is a fresh process.
-    return [
+    const argv = [
       '-p',
       '--output-format', 'json',
       '--model', args.model,
       '--strict-mcp-config',
       '--settings', this.settingsFile!(),
-      '--allowed-tools', 'Read,Grep,Glob',
+      '--allowed-tools', args.write ? 'Read,Grep,Glob,Edit,Write,Bash' : 'Read,Grep,Glob',
       '--add-dir', args.cwd,
     ];
+    // acceptEdits so the tools listed above run without a prompt in a
+    // non-interactive process. Never --dangerously-skip-permissions: the
+    // allow-list and the working directory are what keep a writing member
+    // inside its own worktree.
+    if (args.write) argv.push('--permission-mode', 'acceptEdits');
+    return argv;
   },
 
   parse(stdout: string): { text: string; usage: Usage } {

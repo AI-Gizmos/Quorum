@@ -51,3 +51,29 @@ test('settingsFile writes an empty settings object and is idempotent', () => {
 test('the adapter id matches the registry engine value', () => {
   assert.equal(claudeEngine.id, 'claude');
 });
+
+test('a read-only claude turn gets no editing tools', () => {
+  const a = claudeEngine.argv({ prompt: 'hi', cwd: '/tmp/x', model: 'sonnet-5-5' });
+  const tools = a[a.indexOf('--allowed-tools') + 1]!;
+  assert.equal(tools, 'Read,Grep,Glob');
+  assert.ok(!/Edit|Write|Bash/.test(tools));
+  assert.ok(!a.includes('--permission-mode'));
+});
+
+test('a write turn gets editing tools and is still stripped and model-pinned', () => {
+  const a = claudeEngine.argv({ prompt: 'hi', cwd: '/tmp/wt', model: 'sonnet-5-5', write: true });
+  const tools = a[a.indexOf('--allowed-tools') + 1]!;
+  for (const tool of ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash']) {
+    assert.ok(tools.split(',').includes(tool), `missing ${tool}`);
+  }
+  assert.ok(a.includes('--strict-mcp-config'));
+  assert.ok(a.includes('--settings'));
+  assert.deepEqual(a.slice(a.indexOf('--model'), a.indexOf('--model') + 2),
+    ['--model', 'sonnet-5-5']);
+  assert.deepEqual(a.slice(a.indexOf('--add-dir'), a.indexOf('--add-dir') + 2),
+    ['--add-dir', '/tmp/wt']);
+  assert.deepEqual(a.slice(a.indexOf('--permission-mode'), a.indexOf('--permission-mode') + 2),
+    ['--permission-mode', 'acceptEdits']);
+  assert.ok(!a.includes('--dangerously-skip-permissions'));
+  assert.ok(!a.includes('--resume'));
+});

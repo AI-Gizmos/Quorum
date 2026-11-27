@@ -20,6 +20,16 @@ export type RunArgs = {
   prompt: string;
   cwd: string;
   model: string;
+  /**
+   * Whether this turn may change files.
+   *
+   * Optional and false by default, so read-only is what a caller gets
+   * unless it asks otherwise. Only the proposer's rework turn asks, and
+   * only with `cwd` set to that member's own worktree — the sandbox is
+   * what confines a writing member to the directory it was given, which
+   * is the whole basis of the worktree model.
+   */
+  write?: boolean;
 };
 
 export type RunResult = {

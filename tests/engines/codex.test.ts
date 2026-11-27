@@ -81,3 +81,16 @@ test('a provider error wrapped in json is unwrapped to its message', () => {
     return true;
   });
 });
+
+test('codex sandboxes read-only by default and workspace-write only when asked', () => {
+  const read = codexEngine.argv({ prompt: 'hi', cwd: '/tmp/x', model: 'gpt-5-codex' });
+  assert.deepEqual(read.slice(read.indexOf('--sandbox'), read.indexOf('--sandbox') + 2),
+    ['--sandbox', 'read-only']);
+
+  const write = codexEngine.argv({ prompt: 'hi', cwd: '/tmp/wt', model: 'gpt-5-codex', write: true });
+  assert.deepEqual(write.slice(write.indexOf('--sandbox'), write.indexOf('--sandbox') + 2),
+    ['--sandbox', 'workspace-write']);
+  assert.deepEqual(write.slice(write.indexOf('-C'), write.indexOf('-C') + 2), ['-C', '/tmp/wt']);
+  assert.ok(!write.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(!write.includes('resume'));
+});

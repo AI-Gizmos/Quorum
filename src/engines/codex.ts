@@ -42,7 +42,10 @@ export const codexEngine: EngineAdapter = {
     return [
       'exec',
       '--json',
-      '--sandbox', 'read-only',
+      // workspace-write confines the member to the directory given by -C,
+      // which for a writing turn is its own worktree. The sandbox is never
+      // bypassed: that flag would let one member edit another's checkout.
+      '--sandbox', args.write ? 'workspace-write' : 'read-only',
       '-C', args.cwd,
       '-m', args.model,
     ];
