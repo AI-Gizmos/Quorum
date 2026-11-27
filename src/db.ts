@@ -64,6 +64,30 @@ const SCHEMA: readonly string[] = [
      created_at TEXT NOT NULL,
      updated_at TEXT NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS polls (
+     id INTEGER PRIMARY KEY,
+     room_id INTEGER NOT NULL REFERENCES rooms(id),
+     artifact_id INTEGER REFERENCES artifacts(id),
+     question TEXT NOT NULL,
+     options TEXT NOT NULL,
+     cycle INTEGER NOT NULL DEFAULT 0,
+     state TEXT NOT NULL,
+     outcome TEXT,
+     human_choice TEXT,
+     human_reason TEXT,
+     closed_at TEXT,
+     created_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS votes (
+     id INTEGER PRIMARY KEY,
+     poll_id INTEGER NOT NULL REFERENCES polls(id),
+     agent_id INTEGER REFERENCES agents(id),
+     voter TEXT NOT NULL,
+     model TEXT NOT NULL,
+     choice TEXT NOT NULL,
+     reasoning TEXT NOT NULL,
+     created_at TEXT NOT NULL
+   )`,
 ];
 
 /** Open a Quorum database. Pass ':memory:' for a throwaway one. */
