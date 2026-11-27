@@ -39,19 +39,22 @@ export type Artifact = {
 /**
  * Every move an artifact may make.
  *
- * Three edges are worth naming. `approved → rejected` is the merge that no
+ * Four edges are worth naming. `approved → rejected` is the merge that no
  * longer applies: the conflict becomes the objection and the change goes back
  * through the normal cycle rather than being forced in. `rejected → approved`
  * and `escalated → approved` are the human's override, which the spec gives
- * them. `merged` is terminal: a merged change is history, and anything
- * further is a new artifact.
+ * them. `under_review → escalated` and `approved → escalated` are the review
+ * that could not finish — no other member could review it, the turn budget
+ * ran out mid-round, or the merge could not be attempted at all — which the
+ * spec says hands the decision to the human. `merged` is terminal: a merged
+ * change is history, and anything further is a new artifact.
  */
 export const LEGAL: Record<ArtifactState, readonly ArtifactState[]> = {
   draft: ['proposed'],
   proposed: ['under_review'],
-  under_review: ['voted'],
+  under_review: ['voted', 'escalated'],
   voted: ['approved', 'rejected'],
-  approved: ['merged', 'rejected'],
+  approved: ['merged', 'rejected', 'escalated'],
   rejected: ['rework', 'approved', 'escalated'],
   rework: ['proposed'],
   escalated: ['proposed', 'approved', 'rejected'],

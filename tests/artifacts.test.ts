@@ -38,8 +38,24 @@ test('a rejected change can be reworked and re-proposed, and merged is terminal'
   assert.deepEqual([...LEGAL.rejected], ['rework', 'approved', 'escalated']);
   assert.deepEqual([...LEGAL.merged], []);
   assert.deepEqual([...LEGAL.rework], ['proposed']);
-  assert.deepEqual([...LEGAL.approved], ['merged', 'rejected']);
   assert.deepEqual([...LEGAL.escalated], ['proposed', 'approved', 'rejected']);
+});
+
+test('a review that cannot finish escalates from where it stopped', () => {
+  // A room with no reviewers, or one whose turn budget runs out mid-review,
+  // never reaches a vote; an approved change whose merge cannot run has
+  // nowhere else to go either. Both are the human's to decide.
+  const { db, roomId } = fresh();
+  const stalled = createArtifact(db, { roomId, title: 't', diff: 'd' });
+  transition(db, stalled.id, 'proposed');
+  transition(db, stalled.id, 'under_review');
+  assert.equal(transition(db, stalled.id, 'escalated').state, 'escalated');
+
+  const unmergeable = createArtifact(db, { roomId, title: 't2', diff: 'd' });
+  for (const to of ['proposed', 'under_review', 'voted', 'approved'] as const) {
+    transition(db, unmergeable.id, to);
+  }
+  assert.equal(transition(db, unmergeable.id, 'escalated').state, 'escalated');
 });
 
 test('a rejected artifact blocks its proposer, and nothing else does', () => {

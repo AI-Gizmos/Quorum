@@ -1,11 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Limits } from './budget.ts';
-import { DEFAULT_LIMITS, admitTurn, newRound, spend } from './budget.ts';
+import { DEFAULT_LIMITS, admitTurn, newRound, spend, turnsToday } from './budget.ts';
 import { parseMentions, resolveMentions, unknownMentions } from './mentions.ts';
 import type { Member, Room } from './rooms.ts';
 import { listRooms, roomMembers } from './rooms.ts';
 import type { Message } from './transcript.ts';
 import { appendMessage } from './transcript.ts';
+import type { Artifact } from './artifacts.ts';
+import type { Poll } from './polls.ts';
 import type { EngineAdapter } from './engines/types.ts';
 import type { SpawnFn, TurnOutcome } from './turn.ts';
 import { runTurn } from './turn.ts';
@@ -13,6 +15,8 @@ import { runTurn } from './turn.ts';
 /** What the room emits as it happens, so a viewer sees a round unfold. */
 export type RoomEvent =
   | { type: 'message'; message: Message }
+  | { type: 'artifact'; artifact: Artifact }
+  | { type: 'poll'; poll: Poll }
   | {
       type: 'turn';
       status: TurnOutcome['status'];
@@ -42,15 +46,6 @@ export type RouteResult = {
 };
 
 const DEFAULT_FAN_OUT = 3;
-
-/** Turns taken in this room today, which the daily budget is measured against. */
-function turnsToday(db: DatabaseSync, roomId: number): number {
-  const today = new Date().toISOString().slice(0, 10);
-  const row = db.prepare(
-    'SELECT COUNT(*) AS n FROM turns WHERE room_id = ? AND created_at LIKE ?',
-  ).get(roomId, `${today}%`) as { n: number };
-  return row.n;
-}
 
 function requireRoom(db: DatabaseSync, roomId: number): Room {
   const room = listRooms(db).find(r => r.id === roomId);

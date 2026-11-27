@@ -8,6 +8,8 @@
  * a member to a cheaper model to squeeze one more turn out of a round.
  */
 
+import type { DatabaseSync } from 'node:sqlite';
+
 export type Limits = {
   maxRoundTurns: number;
   maxDepth: number;
@@ -75,4 +77,20 @@ export function admitTurn(
     };
   }
   return { allow: true, warn: round.turns >= limits.maxRoundTurns * WARN_AT };
+}
+
+/**
+ * Turns taken in this room today, which the daily budget is measured
+ * against.
+ *
+ * Lives here rather than in the router because a review spends from the same
+ * allowance as a chat cascade: the daily ceiling is a property of the room's
+ * budget, not of one code path into it.
+ */
+export function turnsToday(db: DatabaseSync, roomId: number): number {
+  const today = new Date().toISOString().slice(0, 10);
+  const row = db.prepare(
+    'SELECT COUNT(*) AS n FROM turns WHERE room_id = ? AND created_at LIKE ?',
+  ).get(roomId, `${today}%`) as { n: number };
+  return row.n;
 }
