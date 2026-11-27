@@ -38,8 +38,21 @@ export const codexEngine: EngineAdapter = {
   parse(stdout: string): { text: string; usage: Usage } {
     let text = '';
     let usage: Usage = ZERO_USAGE;
+    let failure: string | null = null;
 
     for (const event of jsonLines(stdout)) {
+      // Codex exits 0 even when the turn failed — a refused model, say — and
+      // reports it in the stream. Without this the room shows a turn counter
+      // ticking up and no message, which is indistinguishable from a member
+      // deciding it had nothing to add. Note an `item.completed` of type
+      // `error` is only a warning (fallback model metadata) and is not fatal.
+      if (event.type === 'turn.failed') {
+        const error = event.error as { message?: string } | undefined;
+        failure = error?.message ?? 'the turn failed with no reason given';
+      }
+      if (event.type === 'error' && typeof event.message === 'string') {
+        failure = event.message;
+      }
       if (event.type === 'turn.completed' && event.usage) {
         usage = toUsage(event.usage as CodexUsage);
       }
@@ -50,6 +63,7 @@ export const codexEngine: EngineAdapter = {
         }
       }
     }
+    if (failure !== null) throw new Error(failure);
     return { text, usage };
   },
 };

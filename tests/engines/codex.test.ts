@@ -45,3 +45,27 @@ test('missing usage reports zeros rather than throwing', () => {
 test('the adapter id matches the registry engine value', () => {
   assert.equal(codexEngine.id, 'codex');
 });
+
+// Found by end-to-end verification: codex reports a refused model as a
+// turn.failed event while still exiting 0, which previously surfaced to the
+// human as a turn counter incrementing and nothing else.
+test('a failed turn throws rather than returning an empty reply', () => {
+  const stdout = [
+    '{"type":"thread.started","thread_id":"t1"}',
+    '{"type":"turn.failed","error":{"message":"The model is not supported with this account"}}',
+  ].join('\n');
+  assert.throws(() => codexEngine.parse(stdout), /not supported/);
+});
+
+test('a top-level error event throws too', () => {
+  assert.throws(() => codexEngine.parse('{"type":"error","message":"boom"}'), /boom/);
+});
+
+test('a non-fatal error item does not throw when the turn completes', () => {
+  const stdout = [
+    '{"type":"item.completed","item":{"id":"i0","type":"error","message":"Model metadata not found; using fallback"}}',
+    '{"type":"item.completed","item":{"type":"agent_message","text":"fine"}}',
+    '{"type":"turn.completed","usage":{"input_tokens":5,"cached_input_tokens":0,"output_tokens":1}}',
+  ].join('\n');
+  assert.equal(codexEngine.parse(stdout).text, 'fine');
+});
