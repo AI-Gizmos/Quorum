@@ -1,0 +1,69 @@
+import { DatabaseSync } from 'node:sqlite';
+
+/** Every table Quorum owns, as CREATE TABLE IF NOT EXISTS statements. */
+const SCHEMA: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS agents (
+     id INTEGER PRIMARY KEY,
+     name TEXT UNIQUE NOT NULL,
+     engine TEXT NOT NULL,
+     model TEXT NOT NULL,
+     persona TEXT,
+     created_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS rooms (
+     id INTEGER PRIMARY KEY,
+     name TEXT NOT NULL,
+     project_path TEXT NOT NULL,
+     created_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS room_members (
+     room_id INTEGER NOT NULL REFERENCES rooms(id),
+     agent_id INTEGER NOT NULL REFERENCES agents(id),
+     role TEXT NOT NULL DEFAULT 'member',
+     PRIMARY KEY (room_id, agent_id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS messages (
+     id INTEGER PRIMARY KEY,
+     room_id INTEGER NOT NULL REFERENCES rooms(id),
+     author TEXT NOT NULL,
+     text TEXT NOT NULL,
+     reply_to INTEGER,
+     created_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS turns (
+     id INTEGER PRIMARY KEY,
+     room_id INTEGER NOT NULL,
+     agent_id INTEGER,
+     message_id INTEGER,
+     total_input INTEGER,
+     uncached_input INTEGER,
+     output INTEGER,
+     ms INTEGER,
+     status TEXT NOT NULL,
+     created_at TEXT NOT NULL
+   )`,
+];
+
+/** Open a Quorum database. Pass ':memory:' for a throwaway one. */
+export function openDb(file: string): DatabaseSync {
+  return new DatabaseSync(file);
+}
+
+/**
+ * Create every table if it is missing. Safe to call repeatedly.
+ *
+ * The foreign-key pragma is set before the transaction opens: SQLite
+ * silently ignores a change to `foreign_keys` while a transaction is in
+ * flight, so setting it inside BEGIN would leave constraints off.
+ */
+export function migrate(db: DatabaseSync): void {
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec('BEGIN');
+  try {
+    for (const statement of SCHEMA) db.exec(statement);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
