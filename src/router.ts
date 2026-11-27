@@ -10,11 +10,23 @@ import type { EngineAdapter } from './engines/types.ts';
 import type { SpawnFn, TurnOutcome } from './turn.ts';
 import { runTurn } from './turn.ts';
 
+/** What the room emits as it happens, so a viewer sees a round unfold. */
+export type RoomEvent =
+  | { type: 'message'; message: Message }
+  | { type: 'turn'; status: TurnOutcome['status']; author: string | null }
+  | { type: 'notice'; text: string };
+
 export type Deps = {
   engines: Record<string, EngineAdapter>;
   spawn?: SpawnFn;
   limits?: Limits;
   fanOut?: number;
+  /**
+   * Called as the round unfolds rather than when it finishes. A round can
+   * take a minute; a viewer should not wait for all of it to see the first
+   * reply.
+   */
+  onEvent?: (roomId: number, event: RoomEvent) => void;
 };
 
 export type RouteResult = {
@@ -46,7 +58,7 @@ function nextWave(
   outcomes: TurnOutcome[],
   members: Member[],
   names: string[],
-  notices: string[],
+  notice: (text: string) => void,
 ): Member[] {
   const tagged: string[] = [];
   for (const outcome of outcomes) {
@@ -57,7 +69,7 @@ function nextWave(
     tagged.push(...parseMentions(outcome.message.text, names));
   }
   const { resolved, unknown } = resolveMentions(tagged, members);
-  for (const name of unknown) notices.push(`no member named ${name} in this room`);
+  for (const name of unknown) notice(`no member named ${name} in this room`);
   return resolved;
 }
 
@@ -85,10 +97,17 @@ export async function postHumanMessage(
 
   const notices: string[] = [];
   const turns: TurnOutcome[] = [];
+  const emit = (event: RoomEvent): void => deps.onEvent?.(roomId, event);
+  const notice = (noticeText: string): void => {
+    notices.push(noticeText);
+    emit({ type: 'notice', text: noticeText });
+  };
+
   const message = appendMessage(db, { roomId, author, text });
+  emit({ type: 'message', message });
 
   for (const name of unknownMentions(text, names)) {
-    notices.push(`no member named ${name} in this room`);
+    notice(`no member named ${name} in this room`);
   }
 
   const baseDaily = turnsToday(db, roomId);
@@ -104,12 +123,12 @@ export async function postHumanMessage(
     for (const member of wave) {
       const verdict = admitTurn(round, baseDaily + reserved, limits);
       if (!verdict.allow) {
-        notices.push(verdict.reason!);
+        notice(verdict.reason!);
         refused = true;
         break;
       }
       if (verdict.warn) {
-        notices.push(`approaching the round turn budget (${round.turns}/${limits.maxRoundTurns})`);
+        notice(`approaching the round turn budget (${round.turns}/${limits.maxRoundTurns})`);
       }
       admitted.push(member);
       round = spend(round, depth);
@@ -134,13 +153,15 @@ export async function postHumanMessage(
     turns.push(...outcomes);
 
     for (const outcome of outcomes) {
+      if (outcome.message) emit({ type: 'message', message: outcome.message });
+      emit({ type: 'turn', status: outcome.status, author: outcome.message?.author ?? null });
       if (outcome.status === 'failed') {
-        notices.push('a member\'s turn failed and was not posted');
+        notice('a member\'s turn failed and was not posted');
       }
     }
 
     if (refused) break;
-    wave = nextWave(outcomes, members, names, notices);
+    wave = nextWave(outcomes, members, names, notice);
     depth++;
   }
 
