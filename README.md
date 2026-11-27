@@ -95,6 +95,8 @@ Every turn spends your subscription allowance. Two things are worth knowing befo
 
 **Only the proposing member's rework turn can write.** Reviewers run read-only, in your project folder. A writing turn runs inside that member's own worktree with the CLI's sandbox pointed at it, and Quorum never passes the flags that turn a sandbox off.
 
+**A rework turn costs several times what a review turn costs.** Measured on one machine over a small diff: a read-only review turn was 46,402 input tokens on Claude Code (`haiku`) and 17,783 on Codex, while the same member's write-enabled rework turn was 143,323 — it reads files and runs tools, where a reviewer mostly reads the diff it was handed. Rejections are the expensive outcome.
+
 ## Configuration
 
 | Variable | Default | What it does |
