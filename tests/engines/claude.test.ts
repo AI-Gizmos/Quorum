@@ -1,0 +1,53 @@
+import { test } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { claudeEngine } from '../../src/engines/claude.ts';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'quorum-test-'));
+process.env.QUORUM_HOME = home;
+
+test('claude argv is always stripped and model-pinned', () => {
+  const a = claudeEngine.argv({ prompt: 'hi', cwd: '/tmp/x', model: 'sonnet-5-5' });
+  assert.ok(a.includes('-p'));
+  assert.ok(a.includes('--strict-mcp-config'));
+  assert.ok(a.includes('--settings'));
+  assert.deepEqual(a.slice(a.indexOf('--model'), a.indexOf('--model') + 2),
+    ['--model', 'sonnet-5-5']);
+  assert.deepEqual(a.slice(a.indexOf('--output-format'), a.indexOf('--output-format') + 2),
+    ['--output-format', 'json']);
+  assert.ok(!a.includes('--resume'));
+});
+
+test('claude parse sums the three input fields, because input_tokens excludes cache', () => {
+  const stdout = JSON.stringify({
+    result: 'Looks fine.',
+    usage: { input_tokens: 2, cache_read_input_tokens: 23689,
+             cache_creation_input_tokens: 21981, output_tokens: 40 },
+  });
+  const { text, usage } = claudeEngine.parse(stdout);
+  assert.equal(text, 'Looks fine.');
+  assert.deepEqual(usage, { totalInput: 45672, uncachedInput: 2, output: 40 });
+});
+
+test('claude parse surfaces an error result as a throw', () => {
+  assert.throws(() => claudeEngine.parse(JSON.stringify({ is_error: true,
+    result: 'Failed to authenticate' })), /Failed to authenticate/);
+});
+
+test('unreadable output throws rather than returning an empty reply', () => {
+  assert.throws(() => claudeEngine.parse('not json at all'));
+});
+
+test('settingsFile writes an empty settings object and is idempotent', () => {
+  const first = claudeEngine.settingsFile!();
+  const second = claudeEngine.settingsFile!();
+  assert.equal(first, second);
+  assert.equal(fs.readFileSync(first, 'utf8').trim(), '{}');
+  assert.ok(first.startsWith(home), 'honours QUORUM_HOME');
+});
+
+test('the adapter id matches the registry engine value', () => {
+  assert.equal(claudeEngine.id, 'claude');
+});
