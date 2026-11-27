@@ -51,6 +51,19 @@ const SCHEMA: readonly string[] = [
      created_at TEXT NOT NULL,
      PRIMARY KEY (room_id, agent_id)
    )`,
+  `CREATE TABLE IF NOT EXISTS artifacts (
+     id INTEGER PRIMARY KEY,
+     room_id INTEGER NOT NULL REFERENCES rooms(id),
+     title TEXT NOT NULL,
+     proposer_agent_id INTEGER REFERENCES agents(id),
+     git_ref TEXT,
+     branch TEXT,
+     diff TEXT NOT NULL,
+     state TEXT NOT NULL,
+     cycles INTEGER NOT NULL DEFAULT 0,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
 ];
 
 /** Open a Quorum database. Pass ':memory:' for a throwaway one. */
