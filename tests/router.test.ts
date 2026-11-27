@@ -40,7 +40,10 @@ function scripted(names: string[], script: Record<string, { text: string; mentio
     const who = addressee(stdin, names);
     const line = script[who] ?? { text: 'nothing to add' };
     inFlight--;
-    return { stdout: reply(line.text, line.mentions ?? []), code: 0, timedOut: false };
+    return {
+      stdout: reply(line.text, line.mentions ?? []),
+      stderr: '', code: 0, timedOut: false, startError: null,
+    };
   };
   return { fn, peak: () => peak };
 }
@@ -136,4 +139,49 @@ test('the daily budget refuses the first turn and says so', async () => {
   });
   assert.equal(res.turns.length, 0);
   assert.ok(res.notices.some(n => /daily turn budget/.test(n)));
+});
+
+function failingSpawn(reason: string): SpawnFn {
+  return async () => ({
+    stdout: '', stderr: reason, code: 2, timedOut: false, startError: null,
+  });
+}
+
+test('a failed turn names the member and the reason', async () => {
+  const w = world(['Nadia']);
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia go',
+    deps: deps(failingSpawn('model not in accessible catalog')),
+  });
+  assert.equal(res.turns[0]!.status, 'failed');
+  assert.ok(res.notices.some(n => /Nadia/.test(n)), `notices were ${JSON.stringify(res.notices)}`);
+  assert.ok(res.notices.some(n => /accessible catalog/.test(n)));
+});
+
+// Review Focus 4: "record and surface it" -- only the recording half existed.
+test('an unparsed turn is surfaced, not just recorded', async () => {
+  const w = world(['Nadia']);
+  const proseOnly: SpawnFn = async () => ({
+    stdout: '{"type":"item.completed","item":{"type":"agent_message","text":"no block here"}}\n'
+      + '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}',
+    stderr: '', code: 0, timedOut: false, startError: null,
+  });
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia go', deps: deps(proseOnly),
+  });
+  assert.equal(res.turns[0]!.status, 'unparsed');
+  assert.ok(res.notices.some(n => /Nadia/.test(n)));
+});
+
+test('turn events carry the member name and the failure reason', async () => {
+  const w = world(['Nadia']);
+  const events: unknown[] = [];
+  await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia go',
+    deps: deps(failingSpawn('boom'), { onEvent: (_room, event) => events.push(event) }),
+  });
+  const turnEvent = events.find((e): e is { type: string; author: string; reason: string } =>
+    (e as { type: string }).type === 'turn');
+  assert.equal(turnEvent!.author, 'Nadia');
+  assert.match(turnEvent!.reason, /boom/);
 });

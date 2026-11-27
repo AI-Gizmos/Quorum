@@ -2,7 +2,7 @@ import { spawn as spawnProcess } from 'node:child_process';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Member, Room } from './rooms.ts';
 import type { Message } from './transcript.ts';
-import { appendMessage, lastMessageIdBy, messagesAfter } from './transcript.ts';
+import { appendMessage, lastMessageIdByAgent, messagesAfter } from './transcript.ts';
 import { buildPrompt } from './prompt.ts';
 import { STRICTER_REPROMPT, parseReply } from './reply.ts';
 import type { ReplyData } from './reply.ts';
@@ -15,44 +15,108 @@ export type TurnOutcome = {
   message: Message | null;
   usage: Usage | null;
   retried: boolean;
-  /** The reply's metadata block, which the router reads to walk cascades. */
   data: ReplyData | null;
+  /** Why a turn failed, in words the human can act on. Null when it did not. */
+  reason: string | null;
 };
 
-/**
- * Run one agent process to completion. Injectable so the turn logic is
- * testable without spawning a CLI.
- */
+export type SpawnOptions = {
+  cwd: string;
+  timeoutMs: number;
+};
+
+export type SpawnResult = {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+  timedOut: boolean;
+  /** Set when the process could not be started at all, e.g. ENOENT. */
+  startError: string | null;
+};
+
 export type SpawnFn = (
   cmd: string,
   argv: string[],
   stdin: string,
-  timeoutMs: number,
-) => Promise<{ stdout: string; code: number | null; timedOut: boolean }>;
+  options: SpawnOptions,
+) => Promise<SpawnResult>;
 
 const DEFAULT_TIMEOUT_MS = 300_000;
 
-/** The real spawn: feeds the prompt on stdin and kills the process on timeout. */
-export const nodeSpawn: SpawnFn = (cmd, argv, stdin, timeoutMs) =>
+/**
+ * The most messages that will ever be replayed into one turn.
+ *
+ * A member that stays quiet while others talk would otherwise carry the whole
+ * room in its next prompt, at full token cost. The rolling summary that should
+ * stand in for the rest is not built yet; until it is, this is the ceiling.
+ */
+const MAX_REPLAYED_MESSAGES = 60;
+
+/**
+ * The last non-empty line of a stream.
+ *
+ * Last rather than first: CLIs put progress on stderr before the thing that
+ * went wrong, so the first line is usually noise like "Reading prompt from
+ * stdin...".
+ */
+function lastLine(text: string): string {
+  const lines = text.trim().split('\n').filter(line => line.trim() !== '');
+  return lines[lines.length - 1]?.trim() ?? '';
+}
+
+/**
+ * Run one agent process to completion.
+ *
+ * Every stream gets an error listener. Without one on stdin, a prompt larger
+ * than the pipe buffer sent to a child that exits early — or is killed at the
+ * timeout — raises EPIPE as an unhandled stream error, which is an uncaught
+ * exception that takes down the whole server, the database handle and every
+ * open event stream with it.
+ */
+export const nodeSpawn: SpawnFn = (cmd, argv, stdin, options) =>
   new Promise(resolve => {
-    const child = spawnProcess(cmd, argv, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawnProcess(cmd, argv, {
+      cwd: options.cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
     let stdout = '';
+    let stderr = '';
     let timedOut = false;
+    let startError: string | null = null;
+    let settled = false;
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout, stderr, code: child.exitCode, timedOut, startError });
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGKILL');
-    }, timeoutMs);
+    }, options.timeoutMs);
 
     child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', () => { /* diagnostics only; usage comes from stdout */ });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve({ stdout, code: null, timedOut });
+    child.stdout.on('error', () => { /* the child closed its end */ });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.stderr.on('error', () => { /* likewise */ });
+    child.stdin.on('error', () => { /* EPIPE: the child is not reading */ });
+
+    child.on('error', error => {
+      startError = error instanceof Error ? error.message : String(error);
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ stdout, stderr, code: null, timedOut, startError });
+      }
     });
     child.on('close', code => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      resolve({ stdout, code, timedOut });
+      resolve({ stdout, stderr, code, timedOut, startError });
     });
 
     child.stdin.end(stdin);
@@ -85,10 +149,10 @@ function recordTurn(
 /**
  * Take one member's turn.
  *
- * Never throws: every failure path records a `turns` row and returns a
- * `failed` outcome with no message. A hung process, an unreadable payload or
- * an authentication error must not be posted into the room as though the
- * member had said it.
+ * Never throws, and never goes quiet: every failure path records a `turns`
+ * row and returns a `failed` outcome carrying a reason, because a turn that
+ * fails silently is indistinguishable from a member deciding it had nothing
+ * to add — which the spec names as an anti-goal.
  */
 export async function runTurn(
   db: DatabaseSync,
@@ -108,66 +172,87 @@ export async function runTurn(
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const started = Date.now();
 
-  const fail = (usage: Usage | null): TurnOutcome => {
+  let usage: Usage | null = null;
+  let retried = false;
+
+  const fail = (reason: string): TurnOutcome => {
     recordTurn(db, {
       roomId: room.id, agentId: member.agentId, messageId: null,
       usage, ms: Date.now() - started, status: 'failed',
     });
-    return { status: 'failed', message: null, usage, retried: false, data: null };
+    return { status: 'failed', message: null, usage, retried, data: null, reason };
   };
 
   const engine = input.engines[member.engine];
-  if (!engine) return fail(null);
+  if (!engine) return fail(`no adapter for engine "${member.engine}"`);
 
-  const seen = lastMessageIdBy(db, room.id, member.name);
-  const since = messagesAfter(db, room.id, seen);
+  const seen = lastMessageIdByAgent(db, room.id, member.agentId);
+  const all = messagesAfter(db, room.id, seen);
+  const since = all.slice(-MAX_REPLAYED_MESSAGES);
+  const dropped = all.length - since.length;
+  const summary = dropped > 0
+    ? [input.summary, `(${dropped} earlier messages in this room are not shown.)`]
+      .filter(Boolean).join('\n\n')
+    : input.summary;
+
   const basePrompt = buildPrompt({
-    member,
-    since,
-    summary: input.summary,
-    artifact: input.artifact,
-    instruction: input.instruction,
+    member, since, summary, artifact: input.artifact, instruction: input.instruction,
   });
 
-  let retried = false;
   let prompt = basePrompt;
-  let usage: Usage | null = null;
   let prose = '';
 
-  // One strict retry, and only one: a retry costs another full preamble, and
-  // the preamble is most of what a turn costs.
+  // One strict retry, and only when the process actually ran and merely got
+  // the format wrong. Retrying a process that never started burns a second
+  // invocation to learn the same thing.
   for (let attempt = 0; attempt < 2; attempt++) {
-    let result;
+    let result: SpawnResult;
     try {
-      result = await spawn(engine.id, engine.argv({
-        prompt, cwd: room.projectPath, model: member.model,
-      }), prompt, timeoutMs);
-    } catch {
-      return fail(usage);
+      result = await spawn(
+        engine.command ?? engine.id,
+        engine.argv({ prompt, cwd: room.projectPath, model: member.model }),
+        prompt,
+        { cwd: room.projectPath, timeoutMs },
+      );
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
     }
-    if (result.timedOut) return fail(usage);
 
+    const binary = engine.command ?? engine.id;
+    if (result.startError) return fail(`could not start "${binary}": ${result.startError}`);
+    if (result.timedOut) return fail(`timed out after ${timeoutMs}ms`);
+
+    // Parse before judging the exit code. A CLI reports the provider's real
+    // error in its own output stream while stderr carries progress chatter,
+    // so checking the exit code first showed the human the wrong line.
     let parsedOutput;
     try {
       parsedOutput = engine.parse(result.stdout);
-    } catch {
-      return fail(usage);
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
     }
     usage = parsedOutput.usage;
+
+    if (result.code !== 0) {
+      return fail(lastLine(result.stderr) || `"${binary}" exited with code ${result.code}`);
+    }
+    if (parsedOutput.text.trim() === '') {
+      return fail(lastLine(result.stderr) || `"${binary}" produced no reply`);
+    }
 
     const reply = parseReply(parsedOutput.text);
     prose = reply.prose;
 
     if (reply.data !== null) {
       const message = appendMessage(db, {
-        roomId: room.id, author: member.name, text: prose,
-        replyTo: reply.data.replyTo ?? undefined,
+        roomId: room.id, author: member.name, agentId: member.agentId,
+        text: prose, replyTo: reply.data.replyTo ?? undefined,
       });
       recordTurn(db, {
         roomId: room.id, agentId: member.agentId, messageId: message.id,
         usage, ms: Date.now() - started, status: 'ok',
       });
-      return { status: 'ok', message, usage, retried, data: reply.data };
+      return { status: 'ok', message, usage, retried, data: reply.data, reason: null };
     }
 
     if (attempt === 0) {
@@ -178,12 +263,15 @@ export async function runTurn(
 
   // Twice unparseable. Post the words anyway: losing a member's reply is
   // worse than losing the metadata it should have carried.
-  const message = prose === '' ? null : appendMessage(db, {
-    roomId: room.id, author: member.name, text: prose,
+  const message = appendMessage(db, {
+    roomId: room.id, author: member.name, agentId: member.agentId, text: prose,
   });
   recordTurn(db, {
-    roomId: room.id, agentId: member.agentId, messageId: message?.id ?? null,
+    roomId: room.id, agentId: member.agentId, messageId: message.id,
     usage, ms: Date.now() - started, status: 'unparsed',
   });
-  return { status: 'unparsed', message, usage, retried, data: null };
+  return {
+    status: 'unparsed', message, usage, retried, data: null,
+    reason: 'the reply arrived without its metadata block, twice',
+  };
 }

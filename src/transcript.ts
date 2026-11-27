@@ -18,7 +18,20 @@ type MessageRow = {
   created_at: string;
 };
 
-const SELECT = 'SELECT id, room_id, author, text, reply_to, created_at FROM messages';
+/**
+ * A member's messages render under its *current* friendly name.
+ *
+ * `author` is stored too, as a fallback for the human (who has no agent row)
+ * and as a record of what was shown at the time. Keying the transcript on the
+ * agent id is what makes a rename safe: without it, renaming a member orphans
+ * its own history, so it gets replayed its own past words as though another
+ * member had said them, at full token cost.
+ */
+const SELECT = `
+  SELECT m.id, m.room_id, COALESCE(a.name, m.author) AS author,
+         m.text, m.reply_to, m.created_at
+    FROM messages m
+    LEFT JOIN agents a ON a.id = m.agent_id`;
 
 function toMessage(row: MessageRow): Message {
   return {
@@ -31,16 +44,25 @@ function toMessage(row: MessageRow): Message {
   };
 }
 
-/** The author is a friendly name for a member, or the human's own name. */
 export function appendMessage(
   db: DatabaseSync,
-  input: { roomId: number; author: string; text: string; replyTo?: number },
+  input: {
+    roomId: number;
+    author: string;
+    text: string;
+    replyTo?: number;
+    /** Omitted for the human, who is not a registered agent. */
+    agentId?: number;
+  },
 ): Message {
   const createdAt = new Date().toISOString();
   const result = db.prepare(
-    `INSERT INTO messages (room_id, author, text, reply_to, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(input.roomId, input.author, input.text, input.replyTo ?? null, createdAt);
+    `INSERT INTO messages (room_id, author, agent_id, text, reply_to, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(
+    input.roomId, input.author, input.agentId ?? null,
+    input.text, input.replyTo ?? null, createdAt,
+  );
   return {
     id: Number(result.lastInsertRowid),
     roomId: input.roomId,
@@ -51,18 +73,22 @@ export function appendMessage(
   };
 }
 
-/**
- * Everything said in a room after `afterId`, oldest first. Paired with
- * `lastMessageIdBy` this is what a member has not yet seen — the whole of the
- * shared conversation that travels in its next prompt.
- */
+/** Everything said in a room after `afterId`, oldest first. */
 export function messagesAfter(db: DatabaseSync, roomId: number, afterId: number): Message[] {
   return (db.prepare(
-    `${SELECT} WHERE room_id = ? AND id > ? ORDER BY id`,
+    `${SELECT} WHERE m.room_id = ? AND m.id > ? ORDER BY m.id`,
   ).all(roomId, afterId) as MessageRow[]).map(toMessage);
 }
 
-/** The id of this author's most recent message in this room, or 0 if silent. */
+/** The id of this member's most recent message, or 0 if it has not spoken. */
+export function lastMessageIdByAgent(db: DatabaseSync, roomId: number, agentId: number): number {
+  const row = db.prepare(
+    'SELECT COALESCE(MAX(id), 0) AS last FROM messages WHERE room_id = ? AND agent_id = ?',
+  ).get(roomId, agentId) as { last: number };
+  return row.last;
+}
+
+/** The same, by literal author name. Used for the human, who has no agent id. */
 export function lastMessageIdBy(db: DatabaseSync, roomId: number, author: string): number {
   const row = db.prepare(
     'SELECT COALESCE(MAX(id), 0) AS last FROM messages WHERE room_id = ? AND author = ?',

@@ -38,6 +38,8 @@ export type RunResult = {
  */
 export interface EngineAdapter {
   readonly id: Engine;
+  /** The binary to run. Defaults to `id`, which is also the CLI's name. */
+  readonly command?: string;
   /** Arguments for one turn. Never includes the prompt: that goes on stdin. */
   argv(args: RunArgs): string[];
   parse(stdout: string): { text: string; usage: Usage };

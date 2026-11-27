@@ -1,44 +1,100 @@
 import type { Member } from './rooms.ts';
 
-/** An `@` only opens a mention at the start of the text or after one of these. */
-const OPENERS = /[\s([{<'"]/u;
+/**
+ * Characters that can be part of a name-like token.
+ *
+ * An `@` opens a mention unless one of these precedes it — that is what keeps
+ * `dillan@example.com` from being a tag, while still allowing `@Nadia,@Ada`,
+ * `cc: @Nadia;@Ada` and `(@Nadia)`, all of which are ordinary typing.
+ */
+const NAME_ISH = /[\p{L}\p{N}._-]/u;
+
+/** A matched name must not run straight into more letters or digits. */
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/** A bare tag token, used only to spot tags that match nobody. */
+const RAW_TAG = /@([\p{L}\p{N}._-]+)/gu;
+
+type Hit = { name: string; at: number };
+
+function opensMention(previous: string | undefined): boolean {
+  return previous === undefined || !NAME_ISH.test(previous);
+}
+
+function endsCleanly(next: string | undefined): boolean {
+  return next === undefined || !WORD_CHAR.test(next);
+}
 
 /**
- * Find the friendly names tagged in a message.
+ * Find tags in a message, with the position of each.
  *
- * Takes the known names rather than relying on a token pattern, because a
- * friendly name may contain spaces, dots or non-ASCII characters — `@Ada
- * Lovelace` and `@Dr. Grim` are single mentions, and no regex over word
- * characters can recover them. Candidates are tried longest first so a
- * shorter name that prefixes a longer one cannot shadow it.
- *
- * Matching ignores case; the returned string is always the registry's
- * spelling. Each name appears at most once, in the order first tagged.
+ * Candidates are tried longest first so a shorter name cannot shadow a longer
+ * one, and a match must end on a non-word character so a registered `Ada`
+ * does not fire on `@Adaline`.
  */
-export function parseMentions(text: string, known: string[]): string[] {
+function scan(text: string, known: string[]): Hit[] {
   const candidates = [...known].sort((a, b) => b.length - a.length);
   const lowered = text.toLowerCase();
-  const found: string[] = [];
+  const hits: Hit[] = [];
 
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@') continue;
-    if (i > 0 && !OPENERS.test(text[i - 1]!)) continue;
+    if (!opensMention(text[i - 1])) continue;
     for (const name of candidates) {
       if (!lowered.startsWith(name.toLowerCase(), i + 1)) continue;
-      if (!found.includes(name)) found.push(name);
+      if (!endsCleanly(text[i + 1 + name.length])) continue;
+      hits.push({ name, at: i });
       i += name.length;
       break;
     }
+  }
+  return hits;
+}
+
+/**
+ * The friendly names tagged in a message, in the order first tagged, each
+ * once, spelled the way the registry spells them.
+ *
+ * Takes the known names rather than relying on a token pattern, because a
+ * friendly name may contain spaces, dots or non-ASCII characters — `@Ada
+ * Lovelace` and `@Dr. Grim` are single mentions and no word-character regex
+ * can recover them.
+ */
+export function parseMentions(text: string, known: string[]): string[] {
+  const found: string[] = [];
+  for (const hit of scan(text, known)) {
+    if (!found.includes(hit.name)) found.push(hit.name);
   }
   return found;
 }
 
 /**
+ * Tags that match no known name.
+ *
+ * Judged by position rather than by prefix: a tag only counts as known if it
+ * is where a name actually matched. Otherwise `@Na` alongside a real `@Nadia`
+ * would be waved through as recognised, and reach nobody in silence.
+ */
+export function unknownMentions(text: string, known: string[]): string[] {
+  const consumed = new Set(scan(text, known).map(hit => hit.at));
+  const unknown: string[] = [];
+
+  for (const match of text.matchAll(RAW_TAG)) {
+    const at = match.index!;
+    if (consumed.has(at)) continue;
+    if (!opensMention(text[at - 1])) continue;
+    const token = match[1]!;
+    if (!unknown.includes(token)) unknown.push(token);
+  }
+  return unknown;
+}
+
+/**
  * Split tagged names into the members of this room and the rest.
  *
- * Unknown names are returned rather than discarded: a tag that matches
- * nobody has to reach the human as a notice, because silence is
- * indistinguishable from a member choosing not to answer.
+ * Unknown names are returned rather than discarded: a tag that matches nobody
+ * has to reach the human, because silence is indistinguishable from a member
+ * choosing not to answer.
  */
 export function resolveMentions(
   names: string[],
@@ -57,27 +113,4 @@ export function resolveMentions(
     }
   }
   return { resolved, unknown };
-}
-
-/** An `@` followed by anything that could be the start of a name. */
-const RAW_TAG = /(?:^|[\s([{<'"])@([^\s@,.;:!?()[\]{}<>'"]+)/gu;
-
-/**
- * Tags in a message that match no known name.
- *
- * `parseMentions` returns only names it was told about, so a misspelled or
- * non-member tag is invisible to it by construction. The human has to learn
- * that `@Nadai` reached nobody, because silence is indistinguishable from a
- * member choosing not to answer.
- */
-export function unknownMentions(text: string, known: string[]): string[] {
-  const matched = parseMentions(text, known).map(name => name.toLowerCase());
-  const unknown: string[] = [];
-  for (const match of text.matchAll(RAW_TAG)) {
-    const token = match[1]!;
-    const lowered = token.toLowerCase();
-    if (matched.some(name => name.startsWith(lowered))) continue;
-    if (!unknown.includes(token)) unknown.push(token);
-  }
-  return unknown;
 }

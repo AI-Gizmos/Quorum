@@ -86,7 +86,31 @@ if (typeof document !== 'undefined') {
       dot.style.background = authorColour(agent.name);
       const label = document.createElement('span');
       label.textContent = `${agent.name} — ${agent.engine} / ${agent.model}`;
-      row.append(dot, label);
+
+      // Renaming is safe: messages carry the agent id, so past messages
+      // re-render under the new name rather than being orphaned.
+      const rename = document.createElement('button');
+      rename.className = 'link';
+      rename.textContent = 'Rename';
+      rename.onclick = () => {
+        const field = document.createElement('input');
+        field.value = agent.name;
+        const save = document.createElement('button');
+        save.className = 'link';
+        save.textContent = 'Save';
+        save.onclick = async () => {
+          try {
+            await send(`/agents/${agent.id}`, 'PATCH', { name: field.value });
+            await refreshAgents();
+          } catch (error) {
+            notice(error.message);
+          }
+        };
+        row.replaceChildren(dot, field, save);
+        field.focus();
+      };
+
+      row.append(dot, label, rename);
       return row;
     }));
     renderMemberPicker();

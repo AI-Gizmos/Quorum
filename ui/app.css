@@ -93,6 +93,16 @@ button[type="submit"], #send {
 
 #hints button { color: var(--accent); padding: 0.2rem 0.5rem; font-size: 0.875rem; }
 
+button.link {
+  background: none;
+  border: 0;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding: 0 0.3rem;
+}
+
 ul { list-style: none; padding: 0; display: grid; gap: 0.4rem; }
 li { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }

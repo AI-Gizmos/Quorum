@@ -15,8 +15,10 @@ const silentSpawn: SpawnFn = async () => ({
     '{"type":"item.completed","item":{"type":"agent_message","text":"ok\\n\\n```json\\n{\\"mentions\\":[],\\"replyTo\\":null,\\"vote\\":null}\\n```"}}',
     '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":1}}',
   ].join('\n'),
+  stderr: '',
   code: 0,
   timedOut: false,
+  startError: null,
 });
 
 let db: DatabaseSync;
@@ -126,4 +128,33 @@ test('a duplicate agent name is a 400, and an unknown route is a 404', async () 
 test('a path outside ui/ is not reachable', async () => {
   const res = await fetch(`${base}/../package.json`, { redirect: 'manual' });
   assert.ok(res.status === 404 || res.status === 400, `got ${res.status}`);
+});
+
+// A page the user has open while Quorum runs could otherwise post messages,
+// spend their rate-limit allowance and run agent CLIs over their repository.
+test('a cross-origin post is refused', async () => {
+  const res = await fetch(`${base}/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+    body: JSON.stringify({ author: 'attacker', text: 'hello' }),
+  });
+  assert.equal(res.status, 403);
+});
+
+test('a mutating post without a json content-type is refused', async () => {
+  const res = await fetch(`${base}/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain' },
+    body: JSON.stringify({ author: 'attacker', text: 'hello' }),
+  });
+  assert.equal(res.status, 415);
+});
+
+test('a same-origin post is still accepted', async () => {
+  const res = await fetch(`${base}/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ author: 'dillan', text: 'still fine' }),
+  });
+  assert.equal(res.status, 200);
 });

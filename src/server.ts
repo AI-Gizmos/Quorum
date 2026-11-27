@@ -46,6 +46,37 @@ class Rooms {
   }
 }
 
+/**
+ * Refuse a mutating request that did not come from Quorum's own page.
+ *
+ * Requiring a JSON content-type forces a CORS preflight, which a drive-by
+ * page cannot satisfy; checking Origin closes the rest. Without both, any
+ * site the user has open while Quorum runs can spend their rate-limit
+ * allowance and run agent CLIs over their repository. The response body is
+ * unreadable to the attacker either way, but the side effect still lands.
+ */
+function crossOriginRefusal(
+  req: http.IncomingMessage,
+): { status: number; error: string } | null {
+  const method = req.method ?? 'GET';
+  if (method === 'GET' || method === 'HEAD') return null;
+
+  const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+  if (type !== 'application/json') {
+    return { status: 415, error: 'mutating requests must be application/json' };
+  }
+
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    const host = req.headers.host ?? '';
+    const allowed = new Set([`http://${host}`, `https://${host}`]);
+    if (!allowed.has(origin)) {
+      return { status: 403, error: 'cross-origin requests are refused' };
+    }
+  }
+  return null;
+}
+
 function json(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -124,6 +155,9 @@ export function createServer(db: DatabaseSync, deps: Deps): http.Server {
       serveStatic(res, url.pathname);
       return;
     }
+
+    const refusal = crossOriginRefusal(req);
+    if (refusal) return json(res, refusal.status, { error: refusal.error });
 
     if (parts[1] === 'agents' && parts.length === 2) {
       if (method === 'GET') return json(res, 200, listAgents(db));

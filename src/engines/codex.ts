@@ -1,6 +1,19 @@
 import type { EngineAdapter, RunArgs, Usage } from './types.ts';
 import { ZERO_USAGE, jsonLines } from './types.ts';
 
+/**
+ * Codex wraps the provider's error as a JSON string inside its own error
+ * message. The human needs the sentence, not the envelope.
+ */
+function unwrap(message: string): string {
+  try {
+    const parsed = JSON.parse(message) as { error?: { message?: string }; message?: string };
+    return parsed.error?.message ?? parsed.message ?? message;
+  } catch {
+    return message;
+  }
+}
+
 type CodexUsage = {
   input_tokens?: number;
   cached_input_tokens?: number;
@@ -48,10 +61,10 @@ export const codexEngine: EngineAdapter = {
       // `error` is only a warning (fallback model metadata) and is not fatal.
       if (event.type === 'turn.failed') {
         const error = event.error as { message?: string } | undefined;
-        failure = error?.message ?? 'the turn failed with no reason given';
+        failure = error?.message ? unwrap(error.message) : 'the turn failed with no reason given';
       }
       if (event.type === 'error' && typeof event.message === 'string') {
-        failure = event.message;
+        failure = unwrap(event.message);
       }
       if (event.type === 'turn.completed' && event.usage) {
         usage = toUsage(event.usage as CodexUsage);

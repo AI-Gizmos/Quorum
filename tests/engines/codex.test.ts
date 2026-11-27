@@ -69,3 +69,15 @@ test('a non-fatal error item does not throw when the turn completes', () => {
   ].join('\n');
   assert.equal(codexEngine.parse(stdout).text, 'fine');
 });
+
+test('a provider error wrapped in json is unwrapped to its message', () => {
+  const nested = JSON.stringify({
+    type: 'error', status: 400,
+    error: { type: 'invalid_request_error', message: "The 'x' model is not supported", code: 'model_not_found' },
+  });
+  const stdout = `{"type":"turn.failed","error":{"message":${JSON.stringify(nested)}}}`;
+  assert.throws(() => codexEngine.parse(stdout), (error: Error) => {
+    assert.equal(error.message, "The 'x' model is not supported");
+    return true;
+  });
+});

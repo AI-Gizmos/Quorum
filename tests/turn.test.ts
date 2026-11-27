@@ -22,19 +22,21 @@ function codexStdout(text: string): string {
 const okStdout = codexStdout(`Looks fine.${BLOCK}`);
 const proseOnly = codexStdout('Looks fine, no block here.');
 
-type Call = { cmd: string; argv: string[]; stdin: string; timeoutMs: number };
+type Call = { cmd: string; argv: string[]; stdin: string; cwd: string };
 
 function recorder(outputs: string[]) {
   const calls: Call[] = [];
-  const fn: SpawnFn = async (cmd, argv, stdin, timeoutMs) => {
-    calls.push({ cmd, argv, stdin, timeoutMs });
+  const fn: SpawnFn = async (cmd, argv, stdin, options) => {
+    calls.push({ cmd, argv, stdin, cwd: options.cwd });
     const stdout = outputs[Math.min(calls.length - 1, outputs.length - 1)]!;
-    return { stdout, code: 0, timedOut: false };
+    return { stdout, stderr: '', code: 0, timedOut: false, startError: null };
   };
   return { fn, calls };
 }
 
-const hangingSpawn: SpawnFn = async () => ({ stdout: '', code: null, timedOut: true });
+const hangingSpawn: SpawnFn = async () => ({
+  stdout: '', stderr: '', code: null, timedOut: true, startError: null,
+});
 
 function fixture(): { db: DatabaseSync; room: Room; member: Member } {
   const db = openDb(':memory:');
@@ -68,6 +70,7 @@ test('a compliant turn posts one message and records usage', async () => {
   assert.equal(countTurns(f.db, 'ok'), 1);
   assert.equal(spawn.calls[0]!.cmd, 'codex');
   assert.ok(spawn.calls[0]!.argv.includes(f.room.projectPath));
+  assert.equal(spawn.calls[0]!.cwd, f.room.projectPath);
 });
 
 // Review Focus 4
@@ -113,6 +116,7 @@ test('an engine that throws is recorded as failed and never posts as the member'
   });
   assert.equal(out.status, 'failed');
   assert.equal(out.message, null);
+  assert.match(out.reason!, /Failed to authenticate/);
   assert.equal(countTurns(f.db, 'failed'), 1);
 });
 
@@ -132,4 +136,30 @@ test('the prompt carries only what the member has not seen', async () => {
   await runTurn(f.db, base(f, second.fn));
   assert.ok(!second.calls[0]!.stdin.includes('Looks fine.'),
     'its own previous message is not replayed to it');
+});
+
+// Found in live verification: codex writes "Reading prompt from stdin..." to
+// stderr as progress, then reports the real error in its stdout stream. The
+// exit code was checked first, so the human was shown the progress line.
+test('a provider error in stdout beats progress noise on stderr', async () => {
+  const f = fixture();
+  const noisy: SpawnFn = async () => ({
+    stdout: '{"type":"turn.failed","error":{"message":"model not in accessible catalog"}}',
+    stderr: 'Reading prompt from stdin...\n',
+    code: 1,
+    timedOut: false,
+    startError: null,
+  });
+  const out = await runTurn(f.db, { ...base(f, noisy), engines: { codex: codexEngine } });
+  assert.equal(out.status, 'failed');
+  assert.match(out.reason!, /accessible catalog/);
+});
+
+test('a non-zero exit with nothing useful anywhere still names the binary', async () => {
+  const f = fixture();
+  const bare: SpawnFn = async () => ({
+    stdout: '', stderr: '', code: 3, timedOut: false, startError: null,
+  });
+  const out = await runTurn(f.db, base(f, bare));
+  assert.match(out.reason!, /exited with code 3/);
 });

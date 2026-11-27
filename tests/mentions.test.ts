@@ -60,3 +60,31 @@ test('unknownMentions finds tags that match nobody, and ignores ones that do', a
   assert.deepEqual(unknownMentions('@Ada Lovelace hi', ['Ada Lovelace']), []);
   assert.deepEqual(unknownMentions('mail dillan@example.com', ['Nadia']), []);
 });
+
+// Review Focus 3: a comma-separated tag list is ordinary typing, and the
+// second member was silently dropped with no notice.
+test('punctuation before an @ still opens a mention', async () => {
+  const known = ['Nadia', 'Ada'];
+  assert.deepEqual(parseMentions('@Nadia,@Ada go', known), ['Nadia', 'Ada']);
+  assert.deepEqual(parseMentions('cc: @Nadia;@Ada', known), ['Nadia', 'Ada']);
+  assert.deepEqual(parseMentions('@Nadia/@Ada', known), ['Nadia', 'Ada']);
+  const { unknownMentions } = await import('../src/mentions.ts');
+  assert.deepEqual(unknownMentions('@Nadia,@Ada go', known), []);
+});
+
+test('a name is not matched inside a longer word', async () => {
+  const { unknownMentions } = await import('../src/mentions.ts');
+  assert.deepEqual(parseMentions('@Adaline hello', ['Ada']), []);
+  assert.deepEqual(unknownMentions('@Adaline hello', ['Ada']), ['Adaline']);
+});
+
+test('a truncated tag that prefixes a real name is still unknown', async () => {
+  const { unknownMentions } = await import('../src/mentions.ts');
+  assert.deepEqual(unknownMentions('@Nadia and @Na', ['Nadia']), ['Na']);
+});
+
+test('an email address is still not a mention after the opener change', async () => {
+  const { unknownMentions } = await import('../src/mentions.ts');
+  assert.deepEqual(parseMentions('mail dillan@example.com', ['example']), []);
+  assert.deepEqual(unknownMentions('mail dillan@example.com', ['example']), []);
+});

@@ -13,7 +13,12 @@ import { runTurn } from './turn.ts';
 /** What the room emits as it happens, so a viewer sees a round unfold. */
 export type RoomEvent =
   | { type: 'message'; message: Message }
-  | { type: 'turn'; status: TurnOutcome['status']; author: string | null }
+  | {
+      type: 'turn';
+      status: TurnOutcome['status'];
+      author: string | null;
+      reason: string | null;
+    }
   | { type: 'notice'; text: string };
 
 export type Deps = {
@@ -152,11 +157,21 @@ export async function postHumanMessage(
     }
     turns.push(...outcomes);
 
-    for (const outcome of outcomes) {
+    for (let i = 0; i < outcomes.length; i++) {
+      const outcome = outcomes[i]!;
+      const who = admitted[i]!.name;
       if (outcome.message) emit({ type: 'message', message: outcome.message });
-      emit({ type: 'turn', status: outcome.status, author: outcome.message?.author ?? null });
+      emit({
+        type: 'turn', status: outcome.status, author: who, reason: outcome.reason,
+      });
+      // Name the member and say why. With three members answering at once,
+      // "a turn failed" tells the human nothing they can act on, and the
+      // process stderr is gone by the time they would ask.
       if (outcome.status === 'failed') {
-        notice('a member\'s turn failed and was not posted');
+        notice(`@${who} could not answer: ${outcome.reason ?? 'no reason given'}`);
+      }
+      if (outcome.status === 'unparsed') {
+        notice(`@${who} replied without its metadata block, so nothing it tagged was followed`);
       }
     }
 

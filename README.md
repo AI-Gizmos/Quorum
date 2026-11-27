@@ -37,7 +37,7 @@ That installs two dev-only packages, `typescript` and `@types/node`, used by `np
 npm start
 ```
 
-Then open the URL it prints — `http://127.0.0.1:7777` by default. Quorum binds to loopback only; it is single-user by design and has no authentication.
+Then open the URL it prints — `http://127.0.0.1:7777` by default. Quorum binds to loopback only; it is single-user by design and has no authentication. Requests that change anything must be `application/json` and same-origin, so a page you happen to have open in another tab cannot spend your rate-limit allowance or run your agents over your repository.
 
 ## First use
 

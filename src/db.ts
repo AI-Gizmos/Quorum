@@ -26,6 +26,7 @@ const SCHEMA: readonly string[] = [
      id INTEGER PRIMARY KEY,
      room_id INTEGER NOT NULL REFERENCES rooms(id),
      author TEXT NOT NULL,
+     agent_id INTEGER REFERENCES agents(id),
      text TEXT NOT NULL,
      reply_to INTEGER,
      created_at TEXT NOT NULL
