@@ -7,6 +7,7 @@ import { listRooms, roomMembers } from './rooms.ts';
 import type { Message } from './transcript.ts';
 import { appendMessage } from './transcript.ts';
 import type { Artifact } from './artifacts.ts';
+import { blockedMembers } from './artifacts.ts';
 import type { Poll } from './polls.ts';
 import type { EngineAdapter } from './engines/types.ts';
 import type { SpawnFn, TurnOutcome } from './turn.ts';
@@ -51,6 +52,30 @@ function requireRoom(db: DatabaseSync, roomId: number): Room {
   const room = listRooms(db).find(r => r.id === roomId);
   if (!room) throw new Error(`no room with id ${roomId}`);
   return room;
+}
+
+/**
+ * Drop members the artifact state machine has blocked, saying why.
+ *
+ * This is where a vote stops being a sentence in a prompt. A member whose
+ * change the room rejected owes it a rework turn, and until that turn happens
+ * the router refuses to route anything else to it — the spec is explicit that
+ * this is enforced rather than asked for. The orchestrator's own rework turn
+ * calls `runTurn` directly and is deliberately not subject to this: that turn
+ * is the thing that lifts the block.
+ */
+function admitUnblocked(
+  wave: Member[],
+  blocked: Map<number, string>,
+  notice: (text: string) => void,
+): Member[] {
+  const allowed: Member[] = [];
+  for (const member of wave) {
+    const reason = blocked.get(member.agentId);
+    if (reason === undefined) allowed.push(member);
+    else notice(`@${member.name} ${reason}, so it is not taking other turns`);
+  }
+  return allowed;
 }
 
 /** Who a wave of replies tagged, as members of this room. */
@@ -111,10 +136,15 @@ export async function postHumanMessage(
   }
 
   const baseDaily = turnsToday(db, roomId);
+  const blocked = new Map(
+    blockedMembers(db, roomId).map(entry => [entry.agentId, entry.reason] as const),
+  );
   let reserved = 0;
   let round = newRound();
   let depth = 1;
-  let wave = resolveMentions(parseMentions(text, names), members).resolved;
+  let wave = admitUnblocked(
+    resolveMentions(parseMentions(text, names), members).resolved, blocked, notice,
+  );
 
   while (wave.length > 0) {
     const admitted: Member[] = [];
@@ -171,7 +201,7 @@ export async function postHumanMessage(
     }
 
     if (refused) break;
-    wave = nextWave(outcomes, members, names, notice);
+    wave = admitUnblocked(nextWave(outcomes, members, names, notice), blocked, notice);
     depth++;
   }
 

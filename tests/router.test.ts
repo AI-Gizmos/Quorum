@@ -33,8 +33,10 @@ function world(names: string[]) {
 function scripted(names: string[], script: Record<string, { text: string; mentions?: string[] }>) {
   let inFlight = 0;
   let peak = 0;
+  let started = 0;
   const fn: SpawnFn = async (_cmd, _argv, stdin) => {
     inFlight++;
+    started++;
     peak = Math.max(peak, inFlight);
     await new Promise(r => setTimeout(r, 5));
     const who = addressee(stdin, names);
@@ -45,7 +47,7 @@ function scripted(names: string[], script: Record<string, { text: string; mentio
       stderr: '', code: 0, timedOut: false, startError: null,
     };
   };
-  return { fn, peak: () => peak };
+  return { fn, peak: () => peak, calls: () => started };
 }
 
 function deps(spawn: SpawnFn, extra: Partial<Deps> = {}): Deps {
@@ -184,4 +186,77 @@ test('turn events carry the member name and the failure reason', async () => {
     (e as { type: string }).type === 'turn');
   assert.equal(turnEvent!.author, 'Nadia');
   assert.match(turnEvent!.reason, /boom/);
+});
+
+// ---- Task 8: the router honours a rejection ------------------------------
+
+import { createArtifact, transition } from '../src/artifacts.ts';
+
+/** An artifact this member proposed and the room rejected. */
+function rejectedArtifactBy(db: DatabaseSync, roomId: number, agentId: number): number {
+  const artifact = createArtifact(db,
+    { roomId, title: 'cap the diff', diff: 'd', proposerAgentId: agentId });
+  for (const to of ['proposed', 'under_review', 'voted', 'rejected'] as const) {
+    transition(db, artifact.id, to);
+  }
+  return artifact.id;
+}
+
+function agentIdOf(db: DatabaseSync, name: string): number {
+  return (db.prepare('SELECT id FROM agents WHERE name = ?').get(name) as { id: number }).id;
+}
+
+test('a member with a rejected change is refused turns, with the reason said out loud', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const spawn = scripted(w.names, { Nadia: { text: 'hello' }, Ada: { text: 'hi' } });
+  rejectedArtifactBy(w.db, w.roomId, agentIdOf(w.db, 'Nadia'));
+
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia what about the other thing?',
+    deps: { engines: { codex: codexEngine }, spawn: spawn.fn },
+  });
+  assert.equal(res.turns.length, 0);
+  assert.ok(res.notices.some(n => /Nadia/.test(n) && /rework/.test(n)));
+  assert.equal(spawn.calls(), 0, 'no turn was spent');
+});
+
+test('the block is per member: everyone else still answers', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const spawn = scripted(w.names, { Nadia: { text: 'hello' }, Ada: { text: 'hi' } });
+  rejectedArtifactBy(w.db, w.roomId, agentIdOf(w.db, 'Nadia'));
+
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia @Ada thoughts?',
+    deps: { engines: { codex: codexEngine }, spawn: spawn.fn },
+  });
+  assert.deepEqual(res.turns.map(t => t.message!.author), ['Ada']);
+});
+
+test('a blocked member is also skipped when another member tags it', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const spawn = scripted(w.names, {
+    Nadia: { text: 'bringing in Ada', mentions: ['Ada'] },
+    Ada: { text: 'here' },
+  });
+  rejectedArtifactBy(w.db, w.roomId, agentIdOf(w.db, 'Ada'));
+
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia bring in Ada',
+    deps: { engines: { codex: codexEngine }, spawn: spawn.fn },
+  });
+  assert.deepEqual(res.turns.map(t => t.message!.author), ['Nadia']);
+  assert.ok(res.notices.some(n => /Ada/.test(n) && /rework/.test(n)));
+});
+
+test('the block lifts once the artifact moves on', async () => {
+  const w = world(['Nadia', 'Ada']);
+  const spawn = scripted(w.names, { Nadia: { text: 'back at it' }, Ada: { text: 'hi' } });
+  const artifactId = rejectedArtifactBy(w.db, w.roomId, agentIdOf(w.db, 'Nadia'));
+  transition(w.db, artifactId, 'rework');
+
+  const res = await postHumanMessage(w.db, {
+    roomId: w.roomId, author: 'dillan', text: '@Nadia again?',
+    deps: { engines: { codex: codexEngine }, spawn: spawn.fn },
+  });
+  assert.deepEqual(res.turns.map(t => t.message!.author), ['Nadia']);
 });
