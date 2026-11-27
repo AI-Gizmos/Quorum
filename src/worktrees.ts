@@ -70,25 +70,44 @@ export function slugFor(name: string): string {
  * `.git/info/exclude` rather than the project's `.gitignore`: the ignore
  * file is the human's tracked content, and a tool that edits it has made a
  * commit on their behalf in a repository it was only asked to review.
+ *
+ * The path comes from git, not from joining `.git`: in a linked worktree
+ * `.git` is a *file* pointing elsewhere, and joining it blindly fails with a
+ * raw `ENOTDIR` — which a human cannot act on, and which this project's own
+ * conventions make likely, since they recommend working in a worktree.
  */
-function excludeQuorumDir(projectPath: string): void {
-  const file = path.join(projectPath, '.git', 'info', 'exclude');
+async function excludeQuorumDir(projectPath: string, run: GitFn): Promise<void> {
+  const relative = await git(projectPath, ['rev-parse', '--git-path', 'info/exclude'], run);
+  const file = path.resolve(projectPath, relative);
   const line = `${QUORUM_DIR}/`;
   let existing = '';
   try {
     existing = fs.readFileSync(file, 'utf8');
   } catch {
-    // A worktree checkout or a bare-ish layout may not have info/; make it.
+    // A fresh repository may have no info/exclude yet.
   }
   if (existing.split('\n').some(entry => entry.trim() === line)) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, `${existing.endsWith('\n') || existing === '' ? '' : '\n'}${line}\n`);
 }
 
-/** The first slug not already taken by another member of this room. */
+/**
+ * The first slug not already taken in this *project folder*.
+ *
+ * Scoped to the folder rather than the room, because the branch and the
+ * directory live in the repository: two rooms over one repository, each with
+ * a member whose name slugs the same, would otherwise collide on
+ * `quorum/<slug>` and git would refuse the second checkout outright.
+ */
 function freeSlug(db: DatabaseSync, room: Room, member: Member): string {
+  const rows = db.prepare(
+    `SELECT w.path FROM worktrees w
+       JOIN rooms r ON r.id = w.room_id
+      WHERE r.project_path = ?`,
+  ).all(room.projectPath) as { path: string }[];
+  const taken = new Set(rows.map(row => path.basename(row.path)));
+
   const base = slugFor(member.name);
-  const taken = new Set(listWorktrees(db, room.id).map(w => path.basename(w.path)));
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) {
     const candidate = `${base}-${n}`;
@@ -128,7 +147,7 @@ export async function ensureWorktree(
   if (existing && fs.existsSync(existing.path)) return existing;
 
   await assertRepo(room.projectPath, run);
-  excludeQuorumDir(room.projectPath);
+  await excludeQuorumDir(room.projectPath, run);
   fs.mkdirSync(path.join(room.projectPath, WORKTREES_DIR), { recursive: true });
 
   // A row whose directory has gone — the human deleted it, or a clean wiped

@@ -61,13 +61,18 @@ export const claudeEngine: EngineAdapter = {
       '--model', args.model,
       '--strict-mcp-config',
       '--settings', this.settingsFile!(),
-      '--allowed-tools', args.write ? 'Read,Grep,Glob,Edit,Write,Bash' : 'Read,Grep,Glob',
+      '--allowed-tools', args.write ? 'Read,Grep,Glob,Edit,Write' : 'Read,Grep,Glob',
       '--add-dir', args.cwd,
     ];
     // acceptEdits so the tools listed above run without a prompt in a
-    // non-interactive process. Never --dangerously-skip-permissions: the
-    // allow-list and the working directory are what keep a writing member
-    // inside its own worktree.
+    // non-interactive process.
+    //
+    // No Bash, scoped or otherwise, and never --dangerously-skip-permissions.
+    // `--allowed-tools` is a pre-approval list and Claude Code headless has
+    // no OS sandbox: `--add-dir` scopes the file tools but not a shell, so a
+    // member with Bash could run `git -C <project> merge` and land its own
+    // change with no vote. A member does not need one — Quorum commits its
+    // worktree for it (`commitWorktree`).
     if (args.write) argv.push('--permission-mode', 'acceptEdits');
     return argv;
   },

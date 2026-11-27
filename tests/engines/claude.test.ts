@@ -63,7 +63,7 @@ test('a read-only claude turn gets no editing tools', () => {
 test('a write turn gets editing tools and is still stripped and model-pinned', () => {
   const a = claudeEngine.argv({ prompt: 'hi', cwd: '/tmp/wt', model: 'sonnet-5-5', write: true });
   const tools = a[a.indexOf('--allowed-tools') + 1]!;
-  for (const tool of ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash']) {
+  for (const tool of ['Read', 'Grep', 'Glob', 'Edit', 'Write']) {
     assert.ok(tools.split(',').includes(tool), `missing ${tool}`);
   }
   assert.ok(a.includes('--strict-mcp-config'));
@@ -76,4 +76,18 @@ test('a write turn gets editing tools and is still stripped and model-pinned', (
     ['--permission-mode', 'acceptEdits']);
   assert.ok(!a.includes('--dangerously-skip-permissions'));
   assert.ok(!a.includes('--resume'));
+});
+
+// C1: --allowed-tools is a pre-approval list, and Claude Code headless has no
+// OS sandbox. --add-dir scopes the file tools; it does not scope Bash, so an
+// unrestricted Bash lets a member run `git -C <project> merge` and land its
+// own change with no vote — the binding mechanism defeated from inside the
+// thing it binds. A member needs no shell: Quorum commits its worktree for
+// it, which is also the only way a Codex member can commit at all.
+test('a write turn gets no shell, so it cannot reach the integration tree', () => {
+  const a = claudeEngine.argv({ prompt: 'hi', cwd: '/tmp/wt', model: 'sonnet-5-5', write: true });
+  const tools = a[a.indexOf('--allowed-tools') + 1]!.split(',');
+  assert.ok(!tools.some(tool => tool === 'Bash' || tool.startsWith('Bash(')),
+    `no shell on a write turn: ${tools.join(',')}`);
+  assert.deepEqual(tools, ['Read', 'Grep', 'Glob', 'Edit', 'Write']);
 });

@@ -73,6 +73,31 @@ export function threadLabel(message, byId) {
   return `↳ @${parent.author}: ${quoted}`;
 }
 
+/**
+ * Can a review start from this state?
+ *
+ * `escalated` is included on purpose: it is where everything that needs the
+ * human ends up, and once they have dealt with the cause — committed their
+ * own work, fixed the git error — looking again is the obvious next move.
+ */
+export function isReviewable(state) {
+  return state === 'proposed' || state === 'escalated';
+}
+
+/**
+ * What the override prompt came back with.
+ *
+ * Cancelling has to cancel: an override merges a branch into the viewer's
+ * repository, and `prompt()` returns null on Escape, which an empty-string
+ * fallback would turn into "yes, with no reason given".
+ */
+export function overrideFrom(promptResult) {
+  if (promptResult === null || promptResult === undefined) {
+    return { proceed: false, reason: '' };
+  }
+  return { proceed: true, reason: String(promptResult).trim() };
+}
+
 if (typeof document !== 'undefined') {
   const $ = selector => document.querySelector(selector);
   const api = async (path, options) => {
@@ -148,7 +173,7 @@ if (typeof document !== 'undefined') {
       title.textContent = artifact.title;
 
       row.append(badge, title);
-      if (['proposed', 'draft', 'escalated'].includes(artifact.state)) {
+      if (isReviewable(artifact.state)) {
         const review = document.createElement('button');
         review.className = 'link';
         review.textContent = 'Review';
@@ -205,7 +230,10 @@ if (typeof document !== 'undefined') {
           button.className = 'link';
           button.textContent = `Override: ${choice}`;
           button.onclick = async () => {
-            const reason = window.prompt(`Why are you overriding with "${choice}"?`) ?? '';
+            const { proceed, reason } = overrideFrom(
+              window.prompt(`Why are you overriding with "${choice}"?`),
+            );
+            if (!proceed) return;
             try {
               await send(`/polls/${decision.poll.id}/decision`, 'POST', { choice, reason });
             } catch (error) {
@@ -308,7 +336,10 @@ if (typeof document !== 'undefined') {
       $('#turn-count').textContent = String(++state.turns);
     });
     state.stream.addEventListener('artifact', () => { void refreshArtifacts(); });
-    state.stream.addEventListener('poll', () => { void refreshDecisions(); });
+    state.stream.addEventListener('poll', () => {
+      // Keep whatever the human has typed in the search box.
+      void refreshDecisions(($('#decision-search')?.value ?? '').trim());
+    });
     show('room');
   }
 

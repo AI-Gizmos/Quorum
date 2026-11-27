@@ -113,12 +113,40 @@ export async function isClean(cwd: string, run: GitFn = nodeGit): Promise<boolea
   return (await git(cwd, ['status', '--porcelain'], run)) === '';
 }
 
-/** Cut a diff at a line boundary, saying so where the member can see it. */
+/**
+ * Cut a diff to the budget, saying so where the member can see it.
+ *
+ * Measured in bytes, because the budget it protects is a token bill and
+ * `String.length` counts UTF-16 units — a diff of CJK or emoji costs three
+ * times what its length suggests. A line boundary is preferred, but only
+ * when one falls inside the window: a minified file is one enormous line,
+ * and cutting back to the previous newline there would hand the reviewers an
+ * empty artifact and ask them to vote on it.
+ */
 function truncate(diff: string): string {
-  if (Buffer.byteLength(diff) <= MAX_DIFF_BYTES) return diff;
-  const cut = diff.slice(0, MAX_DIFF_BYTES);
-  const atLine = cut.slice(0, cut.lastIndexOf('\n') + 1) || cut;
-  return `${atLine}\n[... diff truncated at ${MAX_DIFF_BYTES} bytes ...]`;
+  const bytes = Buffer.from(diff, 'utf8');
+  if (bytes.length <= MAX_DIFF_BYTES) return diff;
+
+  // Decode the window, dropping a partial character at the cut.
+  const window = new TextDecoder('utf-8', { fatal: false })
+    .decode(bytes.subarray(0, MAX_DIFF_BYTES))
+    .replace(/\uFFFD$/, '');
+  const lastNewline = window.lastIndexOf('\n');
+  const kept = lastNewline > window.length / 2 ? window.slice(0, lastNewline + 1) : window;
+  return `${kept}\n[... diff truncated at ${MAX_DIFF_BYTES} bytes ...]`;
+}
+
+/**
+ * Refuse a ref git would read as an option.
+ *
+ * `ref` reaches here from an HTTP body and from whatever the human typed
+ * after `/review`, and it is passed to git as a bare positional. Without
+ * this, `--output=/path` makes `git diff` truncate and overwrite that file.
+ */
+function assertUsableRef(ref: string): void {
+  if (ref.trim() === '' || ref.startsWith('-')) {
+    throw new Error(`not a usable git ref: ${ref}`);
+  }
 }
 
 /**
@@ -137,6 +165,7 @@ function truncate(diff: string): string {
  * diff", which is a turn spent on nothing.
  */
 export async function diffRef(cwd: string, ref: string, run: GitFn = nodeGit): Promise<string> {
+  assertUsableRef(ref);
   if (ref.includes('..')) {
     return truncate(await git(cwd, ['diff', '--no-color', ref], run));
   }
@@ -172,6 +201,7 @@ export async function mergeBranch(
   input: { branch: string; message: string },
   run: GitFn = nodeGit,
 ): Promise<{ merged: boolean; conflict: string | null; error: string | null }> {
+  assertUsableRef(input.branch);
   const result = await run(cwd, ['merge', '--no-ff', '-m', input.message, input.branch]);
   if (result.code === 0) return { merged: true, conflict: null, error: null };
 
@@ -183,4 +213,29 @@ export async function mergeBranch(
   return looksLikeConflict(output)
     ? { merged: false, conflict: output, error: null }
     : { merged: false, conflict: null, error: output };
+}
+
+/**
+ * Stage and commit everything in a worktree.
+ *
+ * Quorum commits on the member's behalf rather than letting the member run
+ * git. Two reasons, both found by running the real CLIs: a Codex member
+ * physically cannot commit in a linked worktree, because a `workspace-write`
+ * sandbox rooted at the checkout cannot write
+ * `<project>/.git/worktrees/<name>/index.lock`; and giving a Claude member a
+ * shell to commit with also gives it one to run `git -C <project> merge`,
+ * landing its own change with no vote.
+ *
+ * Returns false when the member changed nothing, which the caller treats as
+ * a rework that did not happen rather than re-running the same vote.
+ */
+export async function commitWorktree(
+  cwd: string,
+  message: string,
+  run: GitFn = nodeGit,
+): Promise<boolean> {
+  if (await isClean(cwd, run)) return false;
+  await git(cwd, ['add', '-A'], run);
+  await git(cwd, ['commit', '-m', message], run);
+  return true;
 }

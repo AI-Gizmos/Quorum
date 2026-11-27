@@ -79,3 +79,22 @@ test('threadLabel quotes the message being answered, and is empty when there is 
   assert.equal(threadLabel({ replyTo: 999 }, byId), '');
   assert.equal(threadLabel({}, byId), '');
 });
+
+// I1: the strip offered Review for `draft`, which no artifact is ever in.
+test('Review is offered exactly for the states a review can start from', async () => {
+  const { isReviewable } = await import('../ui/app.js');
+  assert.equal(isReviewable('proposed'), true);
+  assert.equal(isReviewable('escalated'), true, 'the human fixed the cause; look again');
+  assert.equal(isReviewable('draft'), false, 'no artifact is ever left in draft');
+  for (const state of ['under_review', 'voted', 'approved', 'merged', 'rejected', 'rework']) {
+    assert.equal(isReviewable(state), false, state);
+  }
+});
+
+// I9: Escape on the reason prompt used to merge a branch into the repository.
+test('cancelling the override reason cancels the override', async () => {
+  const { overrideFrom } = await import('../ui/app.js');
+  assert.deepEqual(overrideFrom(null), { proceed: false, reason: '' });
+  assert.deepEqual(overrideFrom(''), { proceed: true, reason: '' });
+  assert.deepEqual(overrideFrom('  ships today '), { proceed: true, reason: 'ships today' });
+});

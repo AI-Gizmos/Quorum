@@ -59,9 +59,11 @@ Type `/review <git-ref>` in the room — a branch, a commit, or a range like `ma
 What happens next is not a suggestion to the members, it is the state machine:
 
 - **Approved** and the change is on a member's branch → Quorum merges that branch into your project folder and says so. If your project folder has uncommitted changes, nothing is merged and the decision comes back to you: your own work is never swept into a merge commit attributed to a member.
-- **Rejected** → the proposing member is handed the objections verbatim, works in its own worktree, commits, and the same poll runs again automatically. Until it produces that turn, Quorum **refuses to route any other turn to it** — a vote that binds is enforced in code, not asked for in a prompt.
+- **Rejected** → the proposing member is handed the objections, works in its own worktree, and Quorum commits what it changed and re-runs the same poll automatically. Until it produces that turn, Quorum **refuses to route any other turn to it** — it will not answer you, it will not be brought in by another member, and it will not be asked to review anything. A vote that binds is enforced in code, not asked for in a prompt.
+- **Rejected, and the member changed nothing** → the room stops rather than putting the same change back to the same vote.
 - **Rejected twice** (the default), or a merge that conflicts and is not resolved → the room stops and hands it to you. Automatic re-voting with no cap is a loop that spends your allowance forever.
 - **A tie, or nobody giving a readable vote** → not approval. Nothing is merged.
+- **Every reviewer's turn failing** (a model you cannot reach, an expired login) → not a rejection either. The room tells you what each one said and stops; nobody is asked to rework an objection that was never made.
 
 You can overrule the room from the **Decisions** panel at any point before the change is merged. Your decision is stored in its own field beside the members' tally, so the record shows that you overruled them rather than hiding it inside a total.
 
@@ -74,7 +76,7 @@ This is what makes parallel work safe without a locking subsystem: two members w
 - `.quorum/` is kept out of your repository through `.git/info/exclude`, never by editing your tracked `.gitignore`. `git status` in your project folder stays clean.
 - A worktree is created the first time a member needs one and kept afterwards. It is keyed to the member's id, not its name, so renaming a member does not strand its checkout.
 - After a member's change is merged, its branch is moved up to the integration head and the checkout is kept — remaking a checkout costs real time on a large repository.
-- Abandoning a member's work removes the checkout and deletes the branch.
+- Two rooms can point at the same folder: the second room's members get their own directories and branches, and merges across both are serialised.
 - The project folder must be a git repository with at least one commit. Quorum says so plainly if it is not.
 
 ## The decision record
@@ -93,7 +95,9 @@ Every turn spends your subscription allowance. Two things are worth knowing befo
 
 **A review costs one turn per reviewer per cycle, plus one rework turn.** In a three-member room, a change that is approved first time is two turns. Rejected once and then approved, it is seven: two reviews, one rework, two reviews again — plus the proposing member's own working turns. That is the number to budget in.
 
-**Only the proposing member's rework turn can write.** Reviewers run read-only, in your project folder. A writing turn runs inside that member's own worktree with the CLI's sandbox pointed at it, and Quorum never passes the flags that turn a sandbox off.
+**Only the proposing member's rework turn can write, and it gets no shell.** Reviewers run read-only, in your project folder. A writing turn runs inside that member's own worktree with file tools only — no `Bash`, scoped or otherwise, and never the flags that turn a CLI's sandbox off. Quorum stages and commits that worktree itself afterwards.
+
+That last part is not tidiness. A Claude Code member given a shell to commit with could equally run `git -C <project> merge` and land its own change with no vote, which would defeat the binding the whole tool exists for — `--allowed-tools` is a pre-approval list, not a sandbox. And a Codex member cannot commit in a linked worktree at all: its `workspace-write` sandbox is rooted at the checkout, while the index lives in `<project>/.git/worktrees/<name>/`. Quorum owning the commit is the only arrangement that works for both.
 
 **A rework turn costs several times what a review turn costs.** Measured on one machine over a small diff: a read-only review turn was 46,402 input tokens on Claude Code (`haiku`) and 17,783 on Codex, while the same member's write-enabled rework turn was 143,323 — it reads files and runs tools, where a reviewer mostly reads the diff it was handed. Rejections are the expensive outcome.
 
@@ -124,6 +128,7 @@ npm run typecheck
 - **Asking a member to go and work.** A member writes on its rework turn. To get a first proposal onto its branch you commit in its worktree yourself, or review a ref you already have.
 - **Polls that bind outside the room.** No GitHub reviews are posted and no real merge on a remote is gated. Quorum merges into your local project folder and nothing else.
 - **Changing a member's model after import.** Rename works; re-pinning the model means importing it again.
+- **Abandoning a member's branch from the UI.** `removeWorktree` exists in `src/worktrees.ts` and is tested, but nothing in the product calls it yet; clean up by hand with `git worktree remove` and `git branch -D`.
 - **A rolling summary for long rooms.** Rooms send every message a member has not seen, capped at 60, with no summarisation.
 - **More than one human.** One human and several agents is the shape.
 

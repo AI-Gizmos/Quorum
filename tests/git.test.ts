@@ -93,6 +93,39 @@ test('an empty merge-base diff falls back to the commit own patch', async () => 
   assert.match(out, /\+one/);
 });
 
+// I2: a ref is user input, and git reads a leading dash as an option.
+test('a ref that git would read as an option is refused, not passed through', async () => {
+  const run = fakeGit(ok('whatever'));
+  for (const ref of ['--output=/tmp/victim', '-o/tmp/victim', '--upload-pack=touch /tmp/x']) {
+    await assert.rejects(() => diffRef('/tmp', ref, run), /not a usable git ref/);
+  }
+  assert.equal(run.calls.length, 0, 'git was never run');
+});
+
+test('a ref with a dash inside it is still fine', async () => {
+  const run = fakeGit(ok('diff --git a/x b/x\n'));
+  await diffRef('/tmp', 'feature-x', run);
+  assert.equal(run.calls.length, 1);
+});
+
+// I7: the cap exists to bound what every reviewer pays for, every cycle.
+test('the diff cap counts bytes, not UTF-16 units', async () => {
+  const cjk = `diff --git a/x b/x\n${'漢字\n'.repeat(40_000)}`;
+  const out = await diffRef('/tmp', 'HEAD', fakeGit(ok(cjk)));
+  assert.ok(Buffer.byteLength(out) < MAX_DIFF_BYTES + 200,
+    `delivered ${Buffer.byteLength(out)} bytes`);
+});
+
+// I7: the other direction — a cut that lands inside one enormous line must
+// not throw the whole diff away and leave reviewers voting on nothing.
+test('a diff whose second line is enormous is cut mid-line, not emptied', async () => {
+  const minified = `diff --git a/x b/x\n+${'a'.repeat(MAX_DIFF_BYTES * 2)}`;
+  const out = await diffRef('/tmp', 'HEAD', fakeGit(ok(minified)));
+  assert.ok(Buffer.byteLength(out) < MAX_DIFF_BYTES + 200);
+  assert.ok(out.length > 1000, `kept only ${out.length} characters`);
+  assert.match(out, /truncated/i);
+});
+
 test('a merge that conflicts reports the conflict and aborts', async () => {
   const run = fakeGitSequence([
     { stdout: '', stderr: 'CONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed', code: 1 },

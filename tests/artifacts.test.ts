@@ -56,6 +56,18 @@ test('a review that cannot finish escalates from where it stopped', () => {
     transition(db, unmergeable.id, to);
   }
   assert.equal(transition(db, unmergeable.id, 'escalated').state, 'escalated');
+
+  // Every reviewer's turn failed: the poll closed with nothing in it, which
+  // is the environment failing rather than the room deciding.
+  const unvoted = createArtifact(db, { roomId, title: 't3', diff: 'd' });
+  for (const to of ['proposed', 'under_review', 'voted'] as const) {
+    transition(db, unvoted.id, to);
+  }
+  assert.equal(transition(db, unvoted.id, 'escalated').state, 'escalated');
+});
+
+test('an escalated artifact can be proposed again once the human has acted', () => {
+  assert.ok(LEGAL.escalated.includes('proposed'));
 });
 
 test('a rejected artifact blocks its proposer, and nothing else does', () => {

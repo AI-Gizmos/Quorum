@@ -46,14 +46,16 @@ export type Artifact = {
  * them. `under_review → escalated` and `approved → escalated` are the review
  * that could not finish — no other member could review it, the turn budget
  * ran out mid-round, or the merge could not be attempted at all — which the
- * spec says hands the decision to the human. `merged` is terminal: a merged
+ * spec says hands the decision to the human. `voted → escalated` is the same
+ * thing once more: a poll every reviewer's turn failed out of is the
+ * environment failing, not the room deciding. `merged` is terminal: a merged
  * change is history, and anything further is a new artifact.
  */
 export const LEGAL: Record<ArtifactState, readonly ArtifactState[]> = {
   draft: ['proposed'],
   proposed: ['under_review'],
   under_review: ['voted', 'escalated'],
-  voted: ['approved', 'rejected'],
+  voted: ['approved', 'rejected', 'escalated'],
   approved: ['merged', 'rejected', 'escalated'],
   rejected: ['rework', 'approved', 'escalated'],
   rework: ['proposed'],

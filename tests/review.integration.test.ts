@@ -55,8 +55,10 @@ function block(vote: string | null): string {
  * Agent CLIs, faked.
  *
  * A reviewer answers with its scripted vote. The proposer, on a write turn,
- * does what a real one would: it changes a file in the directory it was
- * given and commits to the branch checked out there.
+ * does what a real one does: it changes files in the directory it was given
+ * and stops there. It does not commit — a real Codex member cannot (its
+ * sandbox cannot write the worktree's index.lock) and a real Claude member
+ * is given no shell — so Quorum commits the worktree afterwards.
  */
 function agents(input: {
   votes: Record<string, (string | null)[]>;
@@ -133,9 +135,10 @@ test('a rejected proposal is reworked in its worktree and merged on the re-vote'
   const cli = agents({
     votes: { Ada: [REJECT, APPROVE], Rex: [REJECT, APPROVE] },
     reasoning: { Ada: 'it ignores the empty case', Rex: 'same, the empty case' },
-    onRework: async cwd => {
+    onRework: cwd => {
       assert.equal(cwd, wt.path, 'the rework turn ran in the proposer own worktree');
-      await writeAndCommit(cwd, 'feature.txt', 'first attempt, addressed\n');
+      // Writes only: committing is Quorum's job now.
+      write(cwd, 'feature.txt', 'first attempt, addressed\n');
     },
   });
 
@@ -150,6 +153,8 @@ test('a rejected proposal is reworked in its worktree and merged on the re-vote'
   assert.equal(res.polls.length, 2, 'the re-vote ran without being asked for');
   assert.equal(res.artifact.state, 'merged');
   assert.match(fs.readFileSync(path.join(repo, 'feature.txt'), 'utf8'), /addressed/);
+  assert.match(await run(repo, ['log', '--oneline']), /quorum: rework of/,
+    'Quorum committed the member work for it');
 
   // The re-vote has to be about what the rework committed. Voting again on
   // the diff the room already rejected asks the room the same question twice.
@@ -179,8 +184,8 @@ test('a proposal that conflicts with the integration tree ends with nothing half
   await commitAll(repo, 'the human got there first');
   const headBefore = await run(repo, ['rev-parse', 'HEAD']);
 
-  // The proposer does not resolve anything on its rework turn, so the cap is
-  // reached and the artifact ends up with the human.
+  // The proposer does not resolve anything on its rework turn, so there is
+  // nothing new to vote on and the artifact ends up with the human.
   const cli = agents({ votes: { Ada: [APPROVE], Rex: [APPROVE] }, onRework: () => {} });
   const artifact = await proposeArtifact(f.db, {
     roomId: f.room.id, title: 'change a.txt',
@@ -194,7 +199,8 @@ test('a proposal that conflicts with the integration tree ends with nothing half
   assert.equal(await isClean(repo), true, 'no merge left in progress');
   assert.equal(await run(repo, ['rev-parse', 'HEAD']), headBefore, 'nothing was merged');
   assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'the human version\n');
-  assert.ok(res.notices.some(n => /escalat/i.test(n)));
+  assert.ok(res.notices.some(n => /yours to decide/.test(n)));
+  assert.ok(res.notices.some(n => /conflict/i.test(n) || /changed no files/.test(n)));
   remove(repo);
 });
 

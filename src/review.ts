@@ -1,12 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Artifact } from './artifacts.ts';
 import {
-  bumpCycle, createArtifact, getArtifact, transition,
+  blockedMembers, bumpCycle, createArtifact, getArtifact, transition,
 } from './artifacts.ts';
 import { DEFAULT_LIMITS, admitTurn, newRound, spend, turnsToday } from './budget.ts';
 import type { Limits, Round } from './budget.ts';
 import type { GitFn } from './git.ts';
-import { currentBranch, diffRef, isClean, mergeBranch, nodeGit } from './git.ts';
+import {
+  commitWorktree, currentBranch, diffRef, isClean, mergeBranch, nodeGit,
+} from './git.ts';
 import type { Poll, Vote } from './polls.ts';
 import {
   ABSTAIN, APPROVE, REJECT, castVote, closePoll, getPoll, memberOutcome, normaliseChoice,
@@ -99,12 +101,16 @@ export function reworkInstruction(input: {
  * inside the same critical section, or two reviews both judge the tree
  * before either changes it.
  */
-const mergeLocks = new Map<number, Promise<unknown>>();
+const mergeLocks = new Map<string, Promise<unknown>>();
 
-function withMergeLock<T>(roomId: number, work: () => Promise<T>): Promise<T> {
-  const previous = mergeLocks.get(roomId) ?? Promise.resolve();
+/**
+ * Keyed on the project folder, not the room: the thing being protected is
+ * the integration tree, and two rooms can point at one repository.
+ */
+function withMergeLock<T>(projectPath: string, work: () => Promise<T>): Promise<T> {
+  const previous = mergeLocks.get(projectPath) ?? Promise.resolve();
   const next = previous.then(work, work);
-  mergeLocks.set(roomId, next.catch(() => undefined));
+  mergeLocks.set(projectPath, next.catch(() => undefined));
   return next;
 }
 
@@ -279,7 +285,7 @@ async function integrate(
   const run = session.deps.git ?? nodeGit;
   const { db, room } = session;
 
-  return withMergeLock(room.id, async () => {
+  return withMergeLock(room.projectPath, async () => {
     if (!await isClean(room.projectPath, run)) {
       return { merged: false, conflict: null, error: null };
     }
@@ -302,14 +308,18 @@ async function collectVotes(
   artifact: Artifact,
   poll: Poll,
   reviewers: Member[],
-): Promise<{ complete: boolean; refusal: string | null }> {
+): Promise<{ complete: boolean; refusal: string | null; spoke: number; failures: string[] }> {
   const { db, room } = session;
+  let spoke = 0;
+  const failures: string[] = [];
 
   for (let i = 0; i < reviewers.length; i += session.fanOut) {
     const batch: Member[] = [];
     for (const member of reviewers.slice(i, i + session.fanOut)) {
       const verdict = admit(session);
-      if (!verdict.allow) return { complete: false, refusal: verdict.reason! };
+      if (!verdict.allow) {
+        return { complete: false, refusal: verdict.reason!, spoke, failures };
+      }
       batch.push(member);
     }
 
@@ -335,8 +345,11 @@ async function collectVotes(
       });
 
       if (!outcome.message) {
+        failures.push(`@${member.name}: ${outcome.reason ?? 'no reason given'}`);
         notice(session, `@${member.name} could not answer: `
           + `${outcome.reason ?? 'no reason given'}; recorded as abstain`);
+      } else {
+        spoke++;
       }
       const choice = normaliseChoice(outcome.data?.vote, poll.options);
       if (outcome.message && choice === null) {
@@ -352,7 +365,7 @@ async function collectVotes(
       });
     }
   }
-  return { complete: true, refusal: null };
+  return { complete: true, refusal: null, spoke, failures };
 }
 
 /**
@@ -396,7 +409,21 @@ async function rework(
   }
 
   const run = session.deps.git ?? nodeGit;
-  const worktree = await ensureWorktree(db, { room, member: proposer, git: run });
+
+  // Anything here can fail — the folder stopped being a repository, git
+  // refused the checkout. Left unhandled it throws out of runReview with the
+  // artifact persisted as `rejected`, which blocks the proposer from every
+  // future turn with nothing said in the room.
+  let worktree;
+  try {
+    worktree = await ensureWorktree(db, { room, member: proposer, git: run });
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    notice(session, `@${proposer.name} could not be given a worktree, so it cannot `
+      + `rework this; it is yours to decide: ${why}`);
+    return finish(session, move(session, artifact.id, 'escalated'));
+  }
+
   const outcome = await runTurn(db, {
     room,
     member: proposer,
@@ -421,6 +448,29 @@ async function rework(
   if (outcome.status === 'failed') {
     notice(session, `@${proposer.name} could not rework it: `
       + `${outcome.reason ?? 'no reason given'}; it is yours to decide`);
+    return finish(session, move(session, artifact.id, 'escalated'));
+  }
+
+  // Quorum commits, not the member. A Codex member cannot commit in a linked
+  // worktree at all — its sandbox cannot write the worktree's index.lock —
+  // and a Claude member given a shell to commit with could equally run
+  // `git -C <project> merge` and land its change with no vote.
+  let changed: boolean;
+  try {
+    changed = await commitWorktree(
+      worktree.path,
+      `quorum: rework of ${artifact.title} (cycle ${artifact.cycles + 1})`,
+      run,
+    );
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    notice(session, `@${proposer.name}'s rework could not be committed, so nothing `
+      + `changed; it is yours to decide: ${why}`);
+    return finish(session, move(session, artifact.id, 'escalated'));
+  }
+  if (!changed) {
+    notice(session, `@${proposer.name} changed no files, so the same change would `
+      + `go back to the same vote; it is yours to decide`);
     return finish(session, move(session, artifact.id, 'escalated'));
   }
 
@@ -455,10 +505,32 @@ function finish(session: Session, artifact: Artifact): ReviewResult {
 /** One review-and-vote round over an artifact, recursing on a rework. */
 async function round(session: Session, proposedArtifact: Artifact): Promise<ReviewResult> {
   const { db, room } = session;
-  let artifact = move(session, proposedArtifact.id, 'under_review');
 
+  // Escalated is the normal end state for everything that needs the human —
+  // no reviewers, a refused budget, a dirty tree, a merge that could not run.
+  // Once they have dealt with the cause, looking again has to be possible.
+  let artifact = getArtifact(db, proposedArtifact.id)!;
+  if (artifact.state === 'escalated' || artifact.state === 'rework') {
+    artifact = move(session, artifact.id, 'proposed');
+  }
+  artifact = move(session, artifact.id, 'under_review');
+
+  // A member that owes the room a rework is not asked for anything else,
+  // reviewing included: the spec's wording is "other turns", and reviewing
+  // someone else's change while owing your own is exactly that.
+  const blocked = new Map(
+    blockedMembers(db, room.id)
+      .filter(entry => entry.artifactId !== artifact.id)
+      .map(entry => [entry.agentId, entry.reason] as const),
+  );
   const reviewers = roomMembers(db, room.id)
-    .filter(member => member.agentId !== artifact.proposerAgentId);
+    .filter(member => member.agentId !== artifact.proposerAgentId)
+    .filter(member => {
+      const reason = blocked.get(member.agentId);
+      if (reason === undefined) return true;
+      notice(session, `@${member.name} ${reason}, so it is not reviewing this`);
+      return false;
+    });
   if (reviewers.length === 0) {
     notice(session, 'no other member can review this; it is yours to decide');
     return finish(session, move(session, artifact.id, 'escalated'));
@@ -484,6 +556,17 @@ async function round(session: Session, proposedArtifact: Artifact): Promise<Revi
 
   artifact = move(session, artifact.id, 'voted');
   const votes = pollVotes(db, poll.id);
+
+  // Nobody actually spoke. That is the environment failing, not the room
+  // rejecting anything — and treating it as a rejection would hand the
+  // proposer objections nobody made and spend a write-enabled turn on them.
+  if (collected.spoke === 0) {
+    const why = collected.failures.join('\n') || 'no member produced a reply';
+    notice(session, `no member could review this, so there is nothing to answer; `
+      + `it is yours to decide:\n${why}`);
+    close(session, poll, `no vote: every reviewer turn failed`);
+    return finish(session, move(session, artifact.id, 'escalated'));
+  }
 
   if (memberOutcome(db, poll.id) === REJECT) {
     close(session, poll, 'rejected by the room');

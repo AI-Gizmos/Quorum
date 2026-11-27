@@ -9,12 +9,12 @@ import { importAgent } from '../src/registry.ts';
 import { createRoom, roomMembers } from '../src/rooms.ts';
 import type { Member, Room } from '../src/rooms.ts';
 import { DEFAULT_LIMITS } from '../src/budget.ts';
-import { getArtifact } from '../src/artifacts.ts';
+import { blockedMembers, getArtifact, transition } from '../src/artifacts.ts';
 import { APPROVE, REJECT, searchDecisions, tally } from '../src/polls.ts';
 import { ZERO_USAGE } from '../src/engines/types.ts';
 import type { EngineAdapter, RunArgs } from '../src/engines/types.ts';
 import type { SpawnFn } from '../src/turn.ts';
-import { ensureWorktree } from '../src/worktrees.ts';
+import { ensureWorktree, getWorktree } from '../src/worktrees.ts';
 import type { GitFn, GitResult } from '../src/git.ts';
 import {
   REVIEW_INSTRUCTION, handleCommand, humanDecision, parseCommand, proposeArtifact, runReview,
@@ -35,14 +35,23 @@ function fakeGit(options: {
   mergeError?: string;
   diff?: string;
   slowMerge?: boolean;
+  /** The rework turn wrote nothing into its worktree. */
+  reworkWroteNothing?: boolean;
 } = {}): GitRecorder {
   const calls: string[][] = [];
-  const run = (async (_cwd: string, args: string[]) => {
+  const run = (async (cwd: string, args: string[]) => {
     calls.push(args);
     const [cmd] = args;
+    if (cmd === 'rev-parse' && args.includes('--git-path')) return ok('.git/info/exclude');
     if (cmd === 'rev-parse' && args.includes('--abbrev-ref')) return ok('main\n');
     if (cmd === 'rev-parse') return ok('true\n');
-    if (cmd === 'status') return ok(options.dirty ? ' M a.txt\n' : '');
+    // A member's worktree is dirty after its rework turn wrote files there;
+    // the project folder is clean unless the test says otherwise.
+    if (cmd === 'status') {
+      const inWorktree = cwd.includes('/.quorum/worktrees/');
+      if (inWorktree) return ok(options.reworkWroteNothing ? '' : ' M sum.ts\n');
+      return ok(options.dirty ? ' M a.txt\n' : '');
+    }
     if (cmd === 'diff' || cmd === 'show') return ok(options.diff ?? DIFF);
     if (cmd === 'worktree' && args[1] === 'add') {
       fs.mkdirSync(args[4]!, { recursive: true });
@@ -78,7 +87,11 @@ function block(vote: string | null): string {
  * A spawn that answers as whichever member the prompt addresses, taking the
  * next scripted reply for that member each time it is called.
  */
-function scriptedSpawn(script: Record<string, (string | null)[]>, prose: Record<string, string> = {}) {
+function scriptedSpawn(
+  script: Record<string, (string | null)[]>,
+  prose: Record<string, string> = {},
+  failing: string[] = [],
+) {
   const queues: Record<string, (string | null)[]> = {};
   for (const [name, votes] of Object.entries(script)) queues[name] = [...votes];
   const calls: { name: string; stdin: string; cwd: string }[] = [];
@@ -87,6 +100,12 @@ function scriptedSpawn(script: Record<string, (string | null)[]>, prose: Record<
     const match = /You are @(.+?) in this room\./.exec(stdin);
     const name = match ? match[1]! : 'unknown';
     calls.push({ name, stdin, cwd: options.cwd });
+    if (failing.includes(name)) {
+      return {
+        stdout: '', stderr: `The '${name}' model is not supported with this account.`,
+        code: 1, timedOut: false, startError: null,
+      };
+    }
     const queue = queues[name] ?? [];
     const vote = queue.length > 1 ? queue.shift()! : (queue[0] ?? null);
     const text = `${prose[name] ?? 'Seems fine to me.'}${block(vote)}`;
@@ -125,9 +144,10 @@ function deps(
   gitOptions: Parameters<typeof fakeGit>[0] = {},
   prose: Record<string, string> = {},
   extra: Record<string, unknown> = {},
+  failing: string[] = [],
 ): DepsBundle {
   const git = fakeGit(gitOptions);
-  const spawn = scriptedSpawn(script, prose);
+  const spawn = scriptedSpawn(script, prose, failing);
   const seen: RunArgs[] = [];
   return {
     git, spawn, seen,
@@ -213,6 +233,120 @@ test('a merge that could not run at all escalates instead of inventing an object
   assert.ok(res.notices.some(n => /auto-detect email address/.test(n)),
     'the git error reaches the human verbatim');
   assert.match(res.polls[0]!.outcome!, /could not be merged|not merged/);
+});
+
+// C2: the same failure mode the merge path already handles, one step earlier.
+test('reviewer turns that all fail are an environment failure, not a rejection', async () => {
+  const f = fixture();
+  const b = deps({ Nadia: [null] }, {}, {}, {}, ['Ada', 'Rex']);
+  const artifact = await proposed(f, b);
+  const res = await runReview(f.db, { roomId: f.room.id, artifactId: artifact.id, deps: b.deps });
+
+  assert.equal(res.artifact.state, 'escalated');
+  assert.equal(res.polls.length, 1, 'no re-vote: nobody rejected anything');
+  assert.equal(b.spawn.calls.filter(c => c.name === 'Nadia').length, 0,
+    'no rework turn: there is nothing for the proposer to address');
+  assert.ok(res.notices.some(n => /not supported with this account/.test(n)),
+    'the human is told what actually went wrong');
+  assert.match(res.polls[0]!.outcome!, /could not|no vote/i);
+});
+
+test('a single reviewer failing is still a real vote from the rest', async () => {
+  const f = fixture();
+  const b = deps({ Ada: [APPROVE], Nadia: [null] }, {}, {}, {}, ['Rex']);
+  const artifact = await proposed(f, b);
+  const res = await runReview(f.db, { roomId: f.room.id, artifactId: artifact.id, deps: b.deps });
+  assert.equal(res.artifact.state, 'merged');
+  assert.deepEqual(tally(f.db, res.polls[0]!.id), { approve: 1, abstain: 1 });
+});
+
+// I1: escalated is the normal end state for everything that needs the human,
+// so it has to be possible to look again once they have fixed the cause.
+test('an escalated artifact can be reviewed again', async () => {
+  const f = fixture();
+  const b = deps({ Ada: [APPROVE], Rex: [APPROVE] }, { dirty: true });
+  const artifact = await proposed(f, b);
+  const first = await runReview(f.db, { roomId: f.room.id, artifactId: artifact.id, deps: b.deps });
+  assert.equal(first.artifact.state, 'escalated');
+
+  // The human commits their work; the room looks again.
+  const clean = deps({ Ada: [APPROVE], Rex: [APPROVE] });
+  const second = await runReview(f.db, {
+    roomId: f.room.id, artifactId: artifact.id, deps: clean.deps,
+  });
+  assert.equal(second.artifact.state, 'merged');
+});
+
+// I6: the spec says the room refuses to route other turns to a blocked
+// member. Reviewing someone else's change is another turn.
+test('a member that owes the room a rework is not asked to review', async () => {
+  const f = fixture();
+  const b = deps({ Ada: [REJECT], Rex: [REJECT], Nadia: [null] }, {}, {}, { maxCycles: 0 });
+  const first = await proposed(f, b);
+  const rejected = await runReview(f.db, { roomId: f.room.id, artifactId: first.id, deps: b.deps });
+  assert.equal(rejected.artifact.state, 'escalated');
+  transition(f.db, first.id, 'rejected');
+
+  const second = deps({ Ada: [APPROVE], Rex: [APPROVE], Nadia: [APPROVE] });
+  const other = await proposeArtifact(f.db, {
+    roomId: f.room.id, title: 'someone else change', diff: 'diff --git a/z b/z\n+z\n',
+    git: second.git,
+  });
+  const res = await runReview(f.db, { roomId: f.room.id, artifactId: other.id, deps: second.deps });
+  assert.ok(!second.spawn.calls.some(c => c.name === 'Nadia'),
+    'a blocked member took a review turn');
+  assert.ok(res.notices.some(n => /Nadia/.test(n) && /rework/.test(n)));
+});
+
+// I5: a failure while setting up the rework must not leave the proposer
+// blocked forever with nothing said in the room.
+test('a rework that cannot even start escalates instead of muting the proposer', async () => {
+  const f = fixture();
+  const b = deps({ Ada: [REJECT], Rex: [REJECT], Nadia: [null] });
+  const artifact = await proposed(f, b);
+  // The project folder stops being a repository between proposal and review,
+  // and the member's checkout is gone with it — so ensureWorktree has to
+  // make a new one, and cannot.
+  fs.rmSync(getWorktree(f.db, f.room.id, f.proposer.agentId)!.path,
+    { recursive: true, force: true });
+  b.deps.git = async (_cwd: string, args: string[]) =>
+    args[0] === 'rev-parse' && !args.includes('--abbrev-ref') && !args.includes('--git-path')
+      ? { stdout: '', stderr: 'fatal: not a git repository', code: 128 }
+      : { stdout: '', stderr: '', code: 0 };
+
+  const res = await runReview(f.db, { roomId: f.room.id, artifactId: artifact.id, deps: b.deps });
+  assert.equal(res.artifact.state, 'escalated', 'not left stuck in rejected');
+  assert.deepEqual(blockedMembers(f.db, f.room.id), [], 'the proposer is not muted');
+  assert.ok(res.notices.some(n => /not a git repository/.test(n)));
+});
+
+// I8, found by probing the real Codex CLI: a workspace-write sandbox rooted
+// at the worktree cannot write <project>/.git/worktrees/<name>/index.lock, so
+// the member physically cannot commit. Quorum commits for it.
+test('a rework that changed nothing escalates rather than re-running the same vote', async () => {
+  const f = fixture();
+  const b = deps({ Ada: [REJECT], Rex: [REJECT], Nadia: [null] }, { reworkWroteNothing: true });
+  const artifact = await proposed(f, b);
+  const res = await runReview(f.db, { roomId: f.room.id, artifactId: artifact.id, deps: b.deps });
+  assert.equal(res.artifact.state, 'escalated');
+  assert.equal(res.polls.length, 1, 'no second vote on an unchanged change');
+  assert.ok(res.notices.some(n => /changed no files/.test(n)));
+});
+
+test('Quorum commits the rework itself, so the member needs no git at all', async () => {
+  const f = fixture();
+  const b = deps(
+    { Ada: [REJECT, APPROVE], Rex: [REJECT, APPROVE], Nadia: [null] },
+    {}, { Ada: 'the empty case', Rex: 'the empty case' },
+  );
+  const artifact = await proposed(f, b);
+  await runReview(f.db, { roomId: f.room.id, artifactId: artifact.id, deps: b.deps });
+
+  const worktreePath = b.spawn.calls.find(c => c.name === 'Nadia')!.cwd;
+  const commits = b.git.calls.filter(args => args[0] === 'commit');
+  assert.equal(commits.length, 1, 'exactly one commit per rework turn');
+  assert.ok(b.git.calls.some(args => args[0] === 'add' && args[1] === '-A'));
+  assert.ok(worktreePath.endsWith('/nadia'));
 });
 
 test('a rejection reworks the proposer in its own worktree and re-votes by itself', async () => {
