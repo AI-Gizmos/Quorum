@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { quorumHome } from '../home.ts';
 import type { EngineAdapter, RunArgs, Usage } from './types.ts';
 
 type ClaudeUsage = {
@@ -9,14 +9,6 @@ type ClaudeUsage = {
   cache_creation_input_tokens?: number;
   output_tokens?: number;
 };
-
-/**
- * Where Quorum keeps its own files. `QUORUM_HOME` exists so a test run never
- * writes into the real home directory.
- */
-function quorumHome(): string {
-  return process.env.QUORUM_HOME ?? path.join(os.homedir(), '.quorum');
-}
 
 /**
  * Claude Code reports `input_tokens` *excluding* cached tokens, the opposite

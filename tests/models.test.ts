@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { engineModels } from '../src/models.ts';
+import { engineModels, isSuggestedModel } from '../src/models.ts';
 
 function homeWith(configModel: string | null): string {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'quorum-home-'));
@@ -37,4 +37,14 @@ test('a default is always one of the suggestions, or empty', () => {
     const { models: list, default: fallback } = models[engine];
     assert.ok(fallback === '' || list.includes(fallback), engine);
   }
+});
+
+test('a suggested model needs no probe; anything hand-typed does', () => {
+  const home = homeWith('gpt-6.1-sol');
+  assert.equal(isSuggestedModel('claude', 'sonnet', home), true);
+  assert.equal(isSuggestedModel('claude', ' Sonnet ', home), true, 'spacing and case are not the mistake');
+  assert.equal(isSuggestedModel('claude', 'Sonnet 5.5', home), false);
+  assert.equal(isSuggestedModel('codex', 'gpt-6.1-sol', home), true);
+  assert.equal(isSuggestedModel('codex', 'sonnet', home), false, 'the other engine list never counts');
+  assert.equal(isSuggestedModel('codex', '', home), false, 'an empty model is not a suggestion');
 });

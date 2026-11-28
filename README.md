@@ -46,7 +46,9 @@ Then open the URL it prints — `http://127.0.0.1:7777` by default. Quorum binds
 
 1. **Agents → import one.** Pick an engine and the model field offers that engine's models — Claude Code's family aliases (`opus`, `sonnet`, `haiku`, `fable`), or for Codex the model from your `~/.codex/config.toml`. The list is a suggestion, not a whitelist: type any model id your account can reach. Give it a friendly name like `Nadia`; leave the name blank and it takes the model's name. A persona — a sentence about what this member should care about — is given to that member on every turn.
 
-   The model matters: use one your account can actually reach. A model your plan does not include fails the turn, and Quorum tells you so in the room rather than going quiet.
+   **A model Quorum did not suggest is checked before the member is created.** Pick one from the list and the import is instant. Type anything else and Quorum asks that CLI, once, whether it can use it — a few seconds — and refuses the import in the engine's own words if it cannot. A model your account cannot reach would otherwise fail every turn that member is ever asked to take.
+
+   **Model** on a member's row re-pins it to a different model, checked the same way. A member whose model is refused keeps the one it had.
 
    **Remove** takes a member out of the registry and out of every room. If it has already spoken or voted, its row is kept so the transcript and the decision record still name it, and the friendly name frees up for re-use.
 
@@ -108,7 +110,7 @@ That last part is not tidiness. A Claude Code member given a shell to commit wit
 | Variable | Default | What it does |
 |---|---|---|
 | `QUORUM_PORT` | `7777` | Port to listen on. |
-| `QUORUM_HOME` | `~/.quorum` | Where the SQLite database and the empty settings file live. |
+| `QUORUM_HOME` | `~/.quorum` | Where the SQLite database, the empty settings file and the empty repository model checks run in live. |
 
 Budget defaults are in `src/budget.ts`: 12 turns per round, cascade depth 2, 200 turns per room per day. A round starts when you send a message, and a review is a round of its own. When a budget stops a round, the room says so — silence from a spent budget would otherwise look exactly like members having nothing to add.
 
@@ -129,7 +131,6 @@ npm run typecheck
 - **Watching the repository.** Nothing opens a review by itself on a new commit; you ask for one.
 - **Asking a member to go and work.** A member writes on its rework turn. To get a first proposal onto its branch you commit in its worktree yourself, or review a ref you already have.
 - **Polls that bind outside the room.** No GitHub reviews are posted and no real merge on a remote is gated. Quorum merges into your local project folder and nothing else.
-- **Changing a member's model after import.** Rename and remove work; re-pinning the model means importing it again.
 - **Abandoning a member's branch from the UI.** `removeWorktree` exists in `src/worktrees.ts` and is tested, but nothing in the product calls it yet; clean up by hand with `git worktree remove` and `git branch -D`.
 - **A rolling summary for long rooms.** Rooms send every message a member has not seen, capped at 60, with no summarisation.
 - **More than one human.** One human and several agents is the shape.

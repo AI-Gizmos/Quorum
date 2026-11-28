@@ -51,3 +51,21 @@ export function engineModels(home: string = os.homedir()): Record<Engine, Engine
     },
   };
 }
+
+/**
+ * Whether this model is one Quorum already offered for that engine.
+ *
+ * The import probe is skipped for these: they came from the dropdown or
+ * from the user's own Codex config, so a round-trip to the provider would
+ * charge for confirming what Quorum itself proposed. Everything else is
+ * hand-typed, and hand-typed is where `Sonnet 5.5` comes from.
+ */
+export function isSuggestedModel(
+  engine: Engine,
+  model: string,
+  home: string = os.homedir(),
+): boolean {
+  const wanted = model.trim().toLowerCase();
+  if (wanted === '') return false;
+  return engineModels(home)[engine].models.some(known => known.toLowerCase() === wanted);
+}

@@ -5,8 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, migrate } from './db.ts';
-import { importAgent, listAgents, removeAgent, renameAgent } from './registry.ts';
-import { engineModels } from './models.ts';
+import { importAgent, listAgents, removeAgent, renameAgent, setModel } from './registry.ts';
+import { engineModels, isSuggestedModel } from './models.ts';
+import { probeModel, probeRepo } from './probe.ts';
+import { quorumHome } from './home.ts';
 import type { Engine } from './registry.ts';
 import { createRoom, listRooms } from './rooms.ts';
 import { messagesAfter } from './transcript.ts';
@@ -144,6 +146,26 @@ function serveStatic(res: http.ServerResponse, urlPath: string): void {
 
 export function createServer(db: DatabaseSync, deps: ReviewDeps): http.Server {
   const rooms = new Rooms();
+
+  /**
+   * Refuse a model the member's own CLI cannot use, at the moment it is
+   * typed rather than mid-review.
+   *
+   * Skipped for the models Quorum itself offered: those came from the
+   * dropdown or from the user's Codex config, and a probe costs a real
+   * (small) call. Everything else is hand-typed, and hand-typed is where
+   * `Sonnet 5.5` comes from — a member pinned to one fails every turn it
+   * is ever asked to take.
+   */
+  async function assertUsableModel(engine: Engine, model: string): Promise<void> {
+    if (isSuggestedModel(engine, model)) return;
+    const adapter = deps.engines[engine];
+    if (!adapter) throw new Error(`no adapter for engine "${engine}"`);
+    const cwd = await probeRepo(quorumHome(), deps.git);
+    const probe = await probeModel({ engine: adapter, model, cwd, spawn: deps.spawn });
+    if (!probe.ok) throw new Error(`${engine} cannot use "${model}": ${probe.reason}`);
+  }
+
   const withEvents: ReviewDeps = {
     ...deps,
     onEvent: (roomId, event) => {
@@ -181,9 +203,12 @@ export function createServer(db: DatabaseSync, deps: ReviewDeps): http.Server {
       if (method === 'GET') return json(res, 200, listAgents(db));
       if (method === 'POST') {
         const body = await readJson(req);
+        const engine = body.engine as Engine;
+        const model = String(body.model ?? '').trim();
+        await assertUsableModel(engine, model);
         return json(res, 200, importAgent(db, {
-          engine: body.engine as Engine,
-          model: String(body.model ?? ''),
+          engine,
+          model,
           name: body.name === undefined ? undefined : String(body.name),
           persona: body.persona === undefined ? undefined : String(body.persona),
         }));
@@ -191,8 +216,21 @@ export function createServer(db: DatabaseSync, deps: ReviewDeps): http.Server {
     }
 
     if (parts[1] === 'agents' && parts.length === 3 && method === 'PATCH') {
+      const id = Number(parts[2]);
       const body = await readJson(req);
-      return json(res, 200, renameAgent(db, Number(parts[2]), String(body.name ?? '')));
+      // A model is checked the same way an import is, so a member cannot be
+      // repinned to something its CLI refuses either.
+      if (body.model !== undefined) {
+        const model = String(body.model).trim();
+        const agent = listAgents(db).find(candidate => candidate.id === id);
+        if (!agent) throw new Error(`no agent with id ${id}`);
+        await assertUsableModel(agent.engine, model);
+        const updated = setModel(db, id, model);
+        return json(res, 200, body.name === undefined
+          ? updated
+          : renameAgent(db, id, String(body.name)));
+      }
+      return json(res, 200, renameAgent(db, id, String(body.name ?? '')));
     }
 
     if (parts[1] === 'agents' && parts.length === 3 && method === 'DELETE') {
@@ -311,7 +349,7 @@ export function createServer(db: DatabaseSync, deps: ReviewDeps): http.Server {
 
 /** `npm start`. Binds loopback only: Quorum is single-user by default. */
 function main(): void {
-  const home = process.env.QUORUM_HOME ?? path.join(os.homedir(), '.quorum');
+  const home = quorumHome();
   fs.mkdirSync(home, { recursive: true });
   const db = openDb(path.join(home, 'quorum.db'));
   migrate(db);

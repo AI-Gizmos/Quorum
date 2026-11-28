@@ -123,3 +123,17 @@ test('modelsFor suggests models that match the chosen engine', async () => {
   assert.deepEqual(modelsFor(engines, 'nonsense'), []);
   assert.deepEqual(modelsFor({}, 'claude'), []);
 });
+
+test('only a hand-typed model is announced as being checked', async () => {
+  const { needsProbe } = await import('../ui/app.js');
+  const engines = {
+    claude: { models: ['opus', 'sonnet'], default: 'sonnet' },
+    codex: { models: ['gpt-6.1-sol'], default: 'gpt-6.1-sol' },
+  };
+  assert.equal(needsProbe(engines, 'claude', 'sonnet'), false);
+  assert.equal(needsProbe(engines, 'claude', ' Sonnet '), false);
+  assert.equal(needsProbe(engines, 'claude', 'Sonnet 5.5'), true);
+  assert.equal(needsProbe(engines, 'codex', 'sonnet'), true, 'the other engine list never counts');
+  assert.equal(needsProbe(engines, 'claude', '  '), false, 'nothing typed is nothing to check');
+  assert.equal(needsProbe({}, 'claude', 'sonnet'), true, 'with no suggestions, check everything');
+});

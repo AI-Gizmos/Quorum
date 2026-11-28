@@ -103,6 +103,19 @@ export function modelsFor(engines, engine) {
   return engines?.[engine]?.models ?? [];
 }
 
+/**
+ * Whether saving this model will make the server ask the CLI about it.
+ *
+ * The server waves through a model it suggested itself and probes the rest,
+ * which takes seconds. Knowing which is which is what lets the page say
+ * "checking" only when there is something to wait for.
+ */
+export function needsProbe(engines, engine, model) {
+  const wanted = String(model ?? '').trim().toLowerCase();
+  if (wanted === '') return false;
+  return !modelsFor(engines, engine).some(known => known.toLowerCase() === wanted);
+}
+
 if (typeof document !== 'undefined') {
   const $ = selector => document.querySelector(selector);
   const api = async (path, options) => {
@@ -141,6 +154,25 @@ if (typeof document !== 'undefined') {
     const strip = $('#notices');
     strip.replaceChildren();
     strip.hidden = true;
+  }
+
+  /**
+   * Run `work` with the button out of action and saying what is happening.
+   *
+   * A model the server has to ask the CLI about takes seconds; without this
+   * the page looks like it ignored the click, which is exactly the
+   * complaint that started all of this.
+   */
+  async function whileBusy(button, label, work) {
+    const was = button.textContent;
+    button.disabled = true;
+    button.textContent = label;
+    try {
+      return await work();
+    } finally {
+      button.disabled = false;
+      button.textContent = was;
+    }
   }
 
   function notice(text) {
@@ -302,6 +334,44 @@ if (typeof document !== 'undefined') {
         field.focus();
       };
 
+      // Repinning in place rather than remove-and-reimport: a member whose
+      // model its CLI refuses is otherwise unusable forever, and removing it
+      // to fix that would archive everything it has said.
+      const repin = document.createElement('button');
+      repin.className = 'link';
+      repin.textContent = 'Model';
+      repin.onclick = () => {
+        const field = document.createElement('input');
+        field.value = agent.model;
+        field.setAttribute('list', `models-${agent.id}`);
+        const list = document.createElement('datalist');
+        list.id = `models-${agent.id}`;
+        list.replaceChildren(...modelsFor(state.engines, agent.engine).map(model => {
+          const option = document.createElement('option');
+          option.value = model;
+          return option;
+        }));
+        const save = document.createElement('button');
+        save.className = 'link';
+        save.textContent = 'Save';
+        save.onclick = async () => {
+          const wanted = field.value.trim();
+          try {
+            await whileBusy(
+              save,
+              needsProbe(state.engines, agent.engine, wanted) ? 'Checking…' : 'Saving…',
+              () => send(`/agents/${agent.id}`, 'PATCH', { model: wanted }),
+            );
+            await refreshAgents();
+            await refreshRooms();
+          } catch (error) {
+            notice(error.message);
+          }
+        };
+        row.replaceChildren(dot, field, list, save);
+        field.focus();
+      };
+
       const remove = document.createElement('button');
       remove.className = 'link danger';
       remove.textContent = 'Remove';
@@ -320,7 +390,7 @@ if (typeof document !== 'undefined') {
         }
       };
 
-      row.append(dot, label, rename, remove);
+      row.append(dot, label, rename, repin, remove);
       return row;
     }));
     renderMemberPicker();
@@ -440,14 +510,22 @@ if (typeof document !== 'undefined') {
   function wireForms() {
     $('#import-agent').onsubmit = async event => {
       event.preventDefault();
+      clearNotices();
       const form = new FormData(event.target);
+      const engine = form.get('engine');
+      const model = String(form.get('model') ?? '').trim();
+      const button = event.target.querySelector('button[type=submit]');
       try {
-        await send('/agents', 'POST', {
-          engine: form.get('engine'),
-          model: form.get('model'),
-          name: form.get('name'),
-          persona: form.get('persona'),
-        });
+        await whileBusy(
+          button,
+          needsProbe(state.engines, engine, model) ? `Checking ${model}…` : 'Importing…',
+          () => send('/agents', 'POST', {
+            engine,
+            model,
+            name: form.get('name'),
+            persona: form.get('persona'),
+          }),
+        );
         event.target.reset();
         await refreshAgents();
       } catch (error) {

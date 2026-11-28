@@ -62,7 +62,7 @@ const MAX_REPLAYED_MESSAGES = 60;
  * went wrong, so the first line is usually noise like "Reading prompt from
  * stdin...".
  */
-function lastLine(text: string): string {
+export function lastLine(text: string): string {
   const lines = text.trim().split('\n').filter(line => line.trim() !== '');
   return lines[lines.length - 1]?.trim() ?? '';
 }

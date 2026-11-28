@@ -4,7 +4,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openDb, migrate } from '../src/db.ts';
 import { createRoom, roomMembers } from '../src/rooms.ts';
 import { appendMessage, messagesAfter } from '../src/transcript.ts';
-import { getAgent, importAgent, listAgents, removeAgent, renameAgent } from '../src/registry.ts';
+import {
+  getAgent, importAgent, listAgents, removeAgent, renameAgent, setModel,
+} from '../src/registry.ts';
 
 function fresh(): DatabaseSync {
   const db = openDb(':memory:');
@@ -93,4 +95,25 @@ test('an archived name can be used again', () => {
 
 test('removing an agent that is not there says so', () => {
   assert.throws(() => removeAgent(fresh(), 999), /no agent with id 999/);
+});
+
+test('a member model can be repinned without losing who it is or what it said', () => {
+  const db = fresh();
+  const agent = importAgent(db, { engine: 'claude', model: 'Sonnet 5.5', name: 'Claudeus' });
+  const room = createRoom(db, { name: 'r', projectPath: process.cwd(), memberIds: [agent.id] });
+  appendMessage(db, { roomId: room.id, author: 'Claudeus', agentId: agent.id, text: 'hello' });
+
+  const fixed = setModel(db, agent.id, '  sonnet  ');
+  assert.equal(fixed.model, 'sonnet', 'stored trimmed, the way it reaches the CLI');
+  assert.equal(fixed.name, 'Claudeus');
+  assert.equal(getAgent(db, agent.id)!.model, 'sonnet');
+  assert.equal(messagesAfter(db, room.id, 0).length, 1, 'its history survives');
+  assert.equal(roomMembers(db, room.id)[0]!.model, 'sonnet', 'and its rooms get the new model');
+});
+
+test('a model cannot be blanked, and an unknown agent is named in the error', () => {
+  const db = fresh();
+  const agent = importAgent(db, { engine: 'claude', model: 'sonnet' });
+  assert.throws(() => setModel(db, agent.id, '   '), /model cannot be blank/);
+  assert.throws(() => setModel(db, 9999, 'sonnet'), /no agent with id 9999/);
 });

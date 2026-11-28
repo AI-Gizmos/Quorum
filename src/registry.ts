@@ -126,6 +126,23 @@ export function getAgent(db: DatabaseSync, id: number): Agent | null {
  * Change a member's friendly name, keeping its id. Votes in the decision
  * record reference the id, so a rename never orphans history.
  */
+/**
+ * Pin a member to a different model.
+ *
+ * In place rather than remove-and-reimport: the transcript and the decision
+ * record resolve an author through this row, and the model a vote was cast
+ * under is frozen on the vote itself, so repinning cannot rewrite history.
+ * A member that was imported with a model its CLI refuses is otherwise
+ * unusable forever.
+ */
+export function setModel(db: DatabaseSync, id: number, model: string): Agent {
+  const next = model.trim();
+  if (next === '') throw new Error('a model cannot be blank');
+  if (!getAgent(db, id)) throw new Error(`no agent with id ${id}`);
+  db.prepare('UPDATE agents SET model = ? WHERE id = ?').run(next, id);
+  return getAgent(db, id)!;
+}
+
 export function renameAgent(db: DatabaseSync, id: number, name: string): Agent {
   const next = name.trim();
   if (next === '') throw new Error('a friendly name cannot be blank');

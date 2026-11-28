@@ -10,8 +10,11 @@ import { openDb, migrate } from '../src/db.ts';
 import { importAgent } from '../src/registry.ts';
 import { createRoom } from '../src/rooms.ts';
 import { codexEngine } from '../src/engines/codex.ts';
+import { claudeEngine } from '../src/engines/claude.ts';
 import type { SpawnFn } from '../src/turn.ts';
 import { createServer } from '../src/server.ts';
+
+process.env.QUORUM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'quorum-server-home-'));
 
 const silentSpawn: SpawnFn = async () => ({
   stdout: [
@@ -64,7 +67,7 @@ before(async () => {
     name: 'review', projectPath: projectDir, memberIds: [agent.id, second.id],
   }).id;
   server = createServer(db, {
-    engines: { codex: codexEngine }, spawn: silentSpawn, git: fakeGit,
+    engines: { codex: codexEngine, claude: claudeEngine }, spawn: silentSpawn, git: fakeGit,
   });
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -134,7 +137,7 @@ test('the stream emits a message event when the room gains a message', async () 
 });
 
 test('the agent and room listings round-trip through the api', async () => {
-  const created = await post('/api/agents', { engine: 'claude', model: 'sonnet-5-5', name: 'Ada' });
+  const created = await post('/api/agents', { engine: 'claude', model: 'sonnet', name: 'Ada' });
   assert.equal(created.status, 200);
   const agents = await getJson<{ name: string }[]>('/api/agents');
   assert.ok(agents.some(a => a.name === 'Ada'));
@@ -341,4 +344,101 @@ test('a room can be created with a ~ path from the api', async () => {
   const res = await post('/api/rooms', { name: 'home', projectPath: '~', memberIds: [] });
   assert.equal(res.status, 200);
   assert.equal((await res.json() as { projectPath: string }).projectPath, os.homedir());
+});
+
+/** A server of its own, so a test can choose what the CLI says back. */
+async function serverWith(spawn: SpawnFn): Promise<{ url: string; close: () => void }> {
+  const local = openDb(':memory:');
+  migrate(local);
+  const instance = createServer(local, {
+    engines: { codex: codexEngine, claude: claudeEngine }, spawn, git: fakeGit,
+  });
+  await new Promise<void>(r => instance.listen(0, '127.0.0.1', r));
+  return {
+    url: `http://127.0.0.1:${(instance.address() as AddressInfo).port}`,
+    close: () => { instance.closeAllConnections(); instance.close(); },
+  };
+}
+
+function postTo(url: string, path: string, body: unknown): Promise<Response> {
+  return fetch(`${url}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+const refusesModel: SpawnFn = async () => ({
+  stdout: JSON.stringify({
+    is_error: true,
+    result: "There's an issue with the selected model (Sonnet 5.5)."
+      + ' It may not exist or you may not have access to it.',
+    usage: {},
+  }),
+  stderr: '',
+  code: 1,
+  timedOut: false,
+  startError: null,
+});
+
+test('a model the engine refuses never reaches the registry', async () => {
+  const s = await serverWith(refusesModel);
+  try {
+    const res = await postTo(s.url, '/api/agents', {
+      engine: 'claude', model: 'Sonnet 5.5', name: 'Claudeus',
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json() as { error: string }).error, /selected model \(Sonnet 5\.5\)/);
+    assert.deepEqual(await (await fetch(`${s.url}/api/agents`)).json(), [],
+      'a member that cannot take a turn is not a member');
+  } finally {
+    s.close();
+  }
+});
+
+test('a model Quorum itself suggested is imported without paying for a probe', async () => {
+  let spawned = 0;
+  const s = await serverWith(async (...args) => {
+    spawned += 1;
+    return silentSpawn(...args);
+  });
+  try {
+    const res = await postTo(s.url, '/api/agents', {
+      engine: 'claude', model: 'sonnet', name: 'Claudeus',
+    });
+    assert.equal(res.status, 200);
+    assert.equal(spawned, 0, 'no CLI call to confirm what the dropdown offered');
+  } finally {
+    s.close();
+  }
+});
+
+test('a members model can be repinned, and a refused one leaves it alone', async () => {
+  let refuse = false;
+  const s = await serverWith(async (...args) => (
+    refuse ? refusesModel(...args) : silentSpawn(...args)
+  ));
+  const patch = (id: number, body: unknown): Promise<Response> => fetch(`${s.url}/api/agents/${id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const created = await postTo(s.url, '/api/agents', {
+      engine: 'codex', model: 'gpt-5-codex', name: 'Codeuos',
+    });
+    const { id } = await created.json() as { id: number };
+
+    const ok = await patch(id, { model: 'gpt-6.1-codex' });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json() as { model: string }).model, 'gpt-6.1-codex');
+
+    refuse = true;
+    const bad = await patch(id, { model: 'sol' });
+    assert.equal(bad.status, 400);
+    const agents = await (await fetch(`${s.url}/api/agents`)).json() as { model: string }[];
+    assert.equal(agents[0]!.model, 'gpt-6.1-codex', 'the member keeps the model that works');
+  } finally {
+    s.close();
+  }
 });
