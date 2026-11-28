@@ -305,3 +305,40 @@ test('the stream carries artifact and poll events as well as messages', async ()
   assert.ok(seen.includes('artifact'));
   assert.ok(seen.includes('poll'));
 });
+
+test('an agent can be removed, and a removed one leaves the registry', async () => {
+  const created = await post('/api/agents', { engine: 'claude', model: 'haiku', name: 'Spare' });
+  const { id } = await created.json() as { id: number };
+  const gone = await fetch(`${base}/api/agents/${id}`, { method: 'DELETE' });
+  assert.equal(gone.status, 200);
+  assert.equal((await gone.json() as { removed: string }).removed, 'deleted');
+  const agents = await getJson<{ name: string }[]>('/api/agents');
+  assert.ok(!agents.some(a => a.name === 'Spare'));
+});
+
+test('removing an agent that is not there is a 400, not a crash', async () => {
+  const res = await fetch(`${base}/api/agents/99999`, { method: 'DELETE' });
+  assert.equal(res.status, 400);
+  assert.match((await res.json() as { error: string }).error, /no agent with id/);
+});
+
+test('a cross-origin delete is still refused', async () => {
+  const res = await fetch(`${base}/api/agents/1`, {
+    method: 'DELETE', headers: { origin: 'http://evil.example' },
+  });
+  assert.equal(res.status, 403);
+});
+
+test('the engines endpoint offers each engine its own models', async () => {
+  const engines = await getJson<Record<string, { models: string[]; default: string }>>(
+    '/api/engines');
+  assert.ok(Array.isArray(engines.claude!.models));
+  assert.ok(engines.claude!.models.includes('sonnet'));
+  assert.ok(!engines.codex!.models.includes('sonnet'));
+});
+
+test('a room can be created with a ~ path from the api', async () => {
+  const res = await post('/api/rooms', { name: 'home', projectPath: '~', memberIds: [] });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json() as { projectPath: string }).projectPath, os.homedir());
+});

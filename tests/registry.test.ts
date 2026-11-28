@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, migrate } from '../src/db.ts';
-import { importAgent, listAgents, renameAgent, getAgent } from '../src/registry.ts';
+import { createRoom, roomMembers } from '../src/rooms.ts';
+import { appendMessage, messagesAfter } from '../src/transcript.ts';
+import { getAgent, importAgent, listAgents, removeAgent, renameAgent } from '../src/registry.ts';
 
 function fresh(): DatabaseSync {
   const db = openDb(':memory:');
@@ -47,4 +49,48 @@ test('listAgents returns every agent and getAgent returns null for a missing id'
   assert.equal(listAgents(db)[1]!.persona, 'Careful.');
   assert.equal(listAgents(db)[0]!.persona, null);
   assert.equal(getAgent(db, 999), null);
+});
+
+test('an agent that never spoke is removed outright', () => {
+  const db = fresh();
+  const a = importAgent(db, { engine: 'claude', model: 'haiku', name: 'Spare' });
+  assert.equal(removeAgent(db, a.id).removed, 'deleted');
+  assert.equal(getAgent(db, a.id), null);
+  assert.deepEqual(listAgents(db).map(x => x.name), []);
+});
+
+test('an agent that has spoken is archived, so the record still reads', () => {
+  const db = fresh();
+  const a = importAgent(db, { engine: 'claude', model: 'haiku', name: 'Hazel' });
+  const room = createRoom(db, { name: 'r', projectPath: process.cwd(), memberIds: [a.id] });
+  appendMessage(db, { roomId: room.id, author: 'Hazel', text: 'said something', agentId: a.id });
+
+  assert.equal(removeAgent(db, a.id).removed, 'archived');
+  assert.deepEqual(listAgents(db).map(x => x.name), [], 'gone from the registry');
+  assert.ok(getAgent(db, a.id), 'the row is kept so history can be read');
+  assert.deepEqual(messagesAfter(db, room.id, 0).map(m => m.author), ['Hazel'],
+    'past messages still read under the name they were written with');
+});
+
+test('removing an agent takes it out of every room, so it stops being routed', () => {
+  const db = fresh();
+  const a = importAgent(db, { engine: 'claude', model: 'haiku', name: 'Hazel' });
+  const room = createRoom(db, { name: 'r', projectPath: process.cwd(), memberIds: [a.id] });
+  appendMessage(db, { roomId: room.id, author: 'Hazel', text: 'hi', agentId: a.id });
+  removeAgent(db, a.id);
+  assert.deepEqual(roomMembers(db, room.id), []);
+});
+
+test('an archived name can be used again', () => {
+  const db = fresh();
+  const a = importAgent(db, { engine: 'claude', model: 'haiku', name: 'Hazel' });
+  const room = createRoom(db, { name: 'r', projectPath: process.cwd(), memberIds: [a.id] });
+  appendMessage(db, { roomId: room.id, author: 'Hazel', text: 'hi', agentId: a.id });
+  removeAgent(db, a.id);
+  const again = importAgent(db, { engine: 'claude', model: 'sonnet', name: 'Hazel' });
+  assert.notEqual(again.id, a.id);
+});
+
+test('removing an agent that is not there says so', () => {
+  assert.throws(() => removeAgent(fresh(), 999), /no agent with id 999/);
 });

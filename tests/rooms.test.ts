@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
+import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, migrate } from '../src/db.ts';
@@ -53,4 +54,32 @@ test('listRooms returns every room', () => {
   createRoom(db, { name: 'one', projectPath: process.cwd(), memberIds: [] });
   createRoom(db, { name: 'two', projectPath: process.cwd(), memberIds: [] });
   assert.deepEqual(listRooms(db).map(r => r.name), ['one', 'two']);
+});
+
+test('a path starting with ~ means the home folder, as it does in a shell', () => {
+  const db = fresh();
+  const room = createRoom(db, { name: 'home', projectPath: '~', memberIds: [] });
+  assert.equal(room.projectPath, os.homedir());
+});
+
+test('a ~ path that does not exist still says so, with the expanded path', () => {
+  const db = fresh();
+  assert.throws(
+    () => createRoom(db, { name: 'x', projectPath: '~/no-such-folder-xyz', memberIds: [] }),
+    (error: Error) => error.message.includes(os.homedir())
+      && /does not exist/.test(error.message),
+  );
+});
+
+test('surrounding whitespace in a pasted path is ignored', () => {
+  const db = fresh();
+  const room = createRoom(db,
+    { name: 'x', projectPath: `  ${process.cwd()}  `, memberIds: [] });
+  assert.equal(room.projectPath, process.cwd());
+});
+
+test('a blank project path is refused by name rather than resolving to the cwd', () => {
+  const db = fresh();
+  assert.throws(() => createRoom(db, { name: 'x', projectPath: '   ', memberIds: [] }),
+    /project folder/i);
 });

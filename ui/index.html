@@ -16,6 +16,8 @@
   </nav>
 </header>
 
+<div id="notices" hidden></div>
+
 <main>
   <section data-view="rooms">
     <h2>Rooms</h2>
@@ -37,7 +39,11 @@
           <option value="codex">codex</option>
         </select>
       </label>
-      <label>Model <input name="model" required placeholder="sonnet-5-5"></label>
+      <label>Model
+        <input name="model" id="model" list="model-options" required placeholder="sonnet">
+        <datalist id="model-options"></datalist>
+      </label>
+      <p id="model-note" class="hint"></p>
       <label>Persona <textarea name="persona" rows="2" placeholder="What this member cares about."></textarea></label>
       <button type="submit">Import</button>
     </form>
@@ -60,8 +66,6 @@
 
   <section data-view="room" hidden>
     <h2>Room <small>turns this round: <span id="turn-count">0</span></small></h2>
-    <div id="notices" hidden></div>
-
     <details class="panel" open>
       <summary>Changes under review</summary>
       <ul id="artifacts" class="artifacts"></ul>

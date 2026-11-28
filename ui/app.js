@@ -98,6 +98,11 @@ export function overrideFrom(promptResult) {
   return { proceed: true, reason: String(promptResult).trim() };
 }
 
+/** The models to offer for the chosen engine, and nothing from the other. */
+export function modelsFor(engines, engine) {
+  return engines?.[engine]?.models ?? [];
+}
+
 if (typeof document !== 'undefined') {
   const $ = selector => document.querySelector(selector);
   const api = async (path, options) => {
@@ -108,16 +113,22 @@ if (typeof document !== 'undefined') {
   };
   const send = (path, method, payload) => api(path, {
     method,
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
+    ...(payload === undefined
+      ? {}
+      : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }),
   });
 
   const state = {
     agents: [], rooms: [], roomId: null, selected: [], stream: null, turns: 0,
-    members: [], artifacts: [], byId: {},
+    members: [], artifacts: [], byId: {}, engines: {},
   };
 
   const show = view => {
+    clearNotices();
+    // `form.reset()` restores the engine dropdown without firing `change`,
+    // so the model hint can be left describing the engine you just used
+    // rather than the one now selected. Re-sync whenever the screen opens.
+    if (view === 'agents') renderModelOptions();
     for (const section of document.querySelectorAll('main > section')) {
       section.hidden = section.dataset.view !== view;
     }
@@ -125,6 +136,12 @@ if (typeof document !== 'undefined') {
       tab.setAttribute('aria-current', String(tab.dataset.view === view));
     }
   };
+
+  function clearNotices() {
+    const strip = $('#notices');
+    strip.replaceChildren();
+    strip.hidden = true;
+  }
 
   function notice(text) {
     const strip = $('#notices');
@@ -252,6 +269,8 @@ if (typeof document !== 'undefined') {
 
   async function refreshAgents() {
     state.agents = await api('/agents');
+    if (Object.keys(state.engines).length === 0) state.engines = await api('/engines');
+    renderModelOptions();
     $('#agent-list').replaceChildren(...state.agents.map(agent => {
       const row = document.createElement('li');
       const dot = document.createElement('span');
@@ -283,10 +302,47 @@ if (typeof document !== 'undefined') {
         field.focus();
       };
 
-      row.append(dot, label, rename);
+      const remove = document.createElement('button');
+      remove.className = 'link danger';
+      remove.textContent = 'Remove';
+      remove.onclick = async () => {
+        if (!window.confirm(`Remove ${agent.name} from the registry?`)) return;
+        try {
+          const result = await send(`/agents/${agent.id}`, 'DELETE');
+          if (result.removed === 'archived') {
+            notice(`${agent.name} is out of the registry. Its past messages and votes `
+              + 'stay in the record.');
+          }
+          await refreshAgents();
+          await refreshRooms();
+        } catch (error) {
+          notice(error.message);
+        }
+      };
+
+      row.append(dot, label, rename, remove);
       return row;
     }));
     renderMemberPicker();
+  }
+
+  /** Offer the chosen engine's models, and say where the list came from. */
+  function renderModelOptions() {
+    const engine = document.querySelector('#import-agent [name=engine]')?.value ?? 'claude';
+    const info = state.engines[engine] ?? { models: [], default: '', note: '' };
+    $('#model-options').replaceChildren(...modelsFor(state.engines, engine).map(model => {
+      const option = document.createElement('option');
+      option.value = model;
+      return option;
+    }));
+    const field = $('#model');
+    field.placeholder = info.default || 'the model id your account can reach';
+    // Only clear a value that belongs to the other engine, never one typed.
+    const other = Object.entries(state.engines)
+      .filter(([name]) => name !== engine)
+      .flatMap(([, value]) => value.models);
+    if (other.includes(field.value)) field.value = '';
+    $('#model-note').textContent = info.note ?? '';
   }
 
   function renderMemberPicker() {
@@ -398,6 +454,9 @@ if (typeof document !== 'undefined') {
         notice(error.message);
       }
     };
+
+    document.querySelector('#import-agent [name=engine]')
+      .addEventListener('change', renderModelOptions);
 
     $('#select-all').onclick = () => {
       state.selected = selectAll(state.agents.map(agent => agent.id), state.selected);

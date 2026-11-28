@@ -44,11 +44,13 @@ Then open the URL it prints — `http://127.0.0.1:7777` by default. Quorum binds
 
 ## First use
 
-1. **Agents → import one.** Pick an engine, give it the model you actually have access to, and give it a friendly name like `Nadia`. If you leave the name blank it takes the model's name. Add a persona — a sentence about what this member should care about — and it will be given to that member on every turn.
+1. **Agents → import one.** Pick an engine and the model field offers that engine's models — Claude Code's family aliases (`opus`, `sonnet`, `haiku`, `fable`), or for Codex the model from your `~/.codex/config.toml`. The list is a suggestion, not a whitelist: type any model id your account can reach. Give it a friendly name like `Nadia`; leave the name blank and it takes the model's name. A persona — a sentence about what this member should care about — is given to that member on every turn.
 
-   The model matters: use one your account can actually reach. A model your plan does not include fails the turn, and Quorum will tell you so in the room rather than going quiet.
+   The model matters: use one your account can actually reach. A model your plan does not include fails the turn, and Quorum tells you so in the room rather than going quiet.
 
-2. **New room.** Give it a name and the absolute path to a project folder, tick the members you want, or press **Select all**. The folder is where members read from.
+   **Remove** takes a member out of the registry and out of every room. If it has already spoken or voted, its row is kept so the transcript and the decision record still name it, and the friendly name frees up for re-use.
+
+2. **New room.** Give it a name and the path to a project folder — `~` works, as it does in a shell — tick the members you want, or press **Select all**. The folder must be a git repository with at least one commit; it is the room's integration tree. If anything is wrong with the path, the room says so at the top of the window.
 
 3. **Tag someone.** `@Nadia what does src/budget.ts protect against?` Members answer only when tagged — an untagged message reaches nobody. A member can tag another member to bring them in, and that chain is capped.
 
@@ -127,7 +129,7 @@ npm run typecheck
 - **Watching the repository.** Nothing opens a review by itself on a new commit; you ask for one.
 - **Asking a member to go and work.** A member writes on its rework turn. To get a first proposal onto its branch you commit in its worktree yourself, or review a ref you already have.
 - **Polls that bind outside the room.** No GitHub reviews are posted and no real merge on a remote is gated. Quorum merges into your local project folder and nothing else.
-- **Changing a member's model after import.** Rename works; re-pinning the model means importing it again.
+- **Changing a member's model after import.** Rename and remove work; re-pinning the model means importing it again.
 - **Abandoning a member's branch from the UI.** `removeWorktree` exists in `src/worktrees.ts` and is tested, but nothing in the product calls it yet; clean up by hand with `git worktree remove` and `git branch -D`.
 - **A rolling summary for long rooms.** Rooms send every message a member has not seen, capped at 60, with no summarisation.
 - **More than one human.** One human and several agents is the shape.

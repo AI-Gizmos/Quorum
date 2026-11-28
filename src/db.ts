@@ -8,7 +8,8 @@ const SCHEMA: readonly string[] = [
      engine TEXT NOT NULL,
      model TEXT NOT NULL,
      persona TEXT,
-     created_at TEXT NOT NULL
+     created_at TEXT NOT NULL,
+     archived_at TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS rooms (
      id INTEGER PRIMARY KEY,
@@ -102,11 +103,26 @@ export function openDb(file: string): DatabaseSync {
  * silently ignores a change to `foreign_keys` while a transaction is in
  * flight, so setting it inside BEGIN would leave constraints off.
  */
+/**
+ * Columns added after the first release, as `ALTER TABLE` for databases that
+ * already exist. `CREATE TABLE IF NOT EXISTS` does nothing to a table that is
+ * already there, so a new column needs this too.
+ */
+const ADDED_COLUMNS: readonly { table: string; column: string; type: string }[] = [
+  { table: 'agents', column: 'archived_at', type: 'TEXT' },
+];
+
 export function migrate(db: DatabaseSync): void {
   db.exec('PRAGMA foreign_keys = ON');
   db.exec('BEGIN');
   try {
     for (const statement of SCHEMA) db.exec(statement);
+    for (const { table, column, type } of ADDED_COLUMNS) {
+      const existing = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+      if (!existing.some(row => row.name === column)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+    }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
+import { readFile } from 'node:fs/promises';
 
 // Pre-flight Row 10: the plan's versions of these two tests used `await`
 // inside a non-async arrow, which is a syntax error. Fixed here.
@@ -97,4 +98,28 @@ test('cancelling the override reason cancels the override', async () => {
   assert.deepEqual(overrideFrom(null), { proceed: false, reason: '' });
   assert.deepEqual(overrideFrom(''), { proceed: true, reason: '' });
   assert.deepEqual(overrideFrom('  ships today '), { proceed: true, reason: 'ships today' });
+});
+
+test('the notice strip is outside every view, so an error is never hidden', async () => {
+  const html = await readFile(new URL('../ui/index.html', import.meta.url), 'utf8');
+  const notices = html.indexOf('id="notices"');
+  assert.ok(notices > 0, 'the notice strip exists');
+  // A notice written into a hidden section is a failure the human never sees:
+  // this is how "Create does nothing" happened.
+  const sectionBefore = html.lastIndexOf('<section', notices);
+  const sectionClosedBefore = html.lastIndexOf('</section>', notices);
+  assert.ok(sectionClosedBefore > sectionBefore || sectionBefore === -1,
+    'the notice strip must not sit inside a data-view section');
+});
+
+test('modelsFor suggests models that match the chosen engine', async () => {
+  const { modelsFor } = await import('../ui/app.js');
+  const engines = {
+    claude: { models: ['opus', 'sonnet', 'haiku'], default: 'sonnet' },
+    codex: { models: ['gpt-6.1-sol'], default: 'gpt-6.1-sol' },
+  };
+  assert.deepEqual(modelsFor(engines, 'claude'), ['opus', 'sonnet', 'haiku']);
+  assert.deepEqual(modelsFor(engines, 'codex'), ['gpt-6.1-sol']);
+  assert.deepEqual(modelsFor(engines, 'nonsense'), []);
+  assert.deepEqual(modelsFor({}, 'claude'), []);
 });

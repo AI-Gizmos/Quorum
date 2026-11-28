@@ -26,9 +26,14 @@ type MessageRow = {
  * agent id is what makes a rename safe: without it, renaming a member orphans
  * its own history, so it gets replayed its own past words as though another
  * member had said them, at full token cost.
+ *
+ * An archived agent is the exception: its row is kept only so history can be
+ * read, and its name is freed for re-use, so its past messages render under
+ * the name they were written with rather than the freed-up spelling.
  */
 const SELECT = `
-  SELECT m.id, m.room_id, COALESCE(a.name, m.author) AS author,
+  SELECT m.id, m.room_id,
+         COALESCE(CASE WHEN a.archived_at IS NULL THEN a.name END, m.author) AS author,
          m.text, m.reply_to, m.created_at
     FROM messages m
     LEFT JOIN agents a ON a.id = m.agent_id`;

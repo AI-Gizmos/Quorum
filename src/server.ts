@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb, migrate } from './db.ts';
-import { importAgent, listAgents, renameAgent } from './registry.ts';
+import { importAgent, listAgents, removeAgent, renameAgent } from './registry.ts';
+import { engineModels } from './models.ts';
 import type { Engine } from './registry.ts';
 import { createRoom, listRooms } from './rooms.ts';
 import { messagesAfter } from './transcript.ts';
@@ -66,9 +67,14 @@ function crossOriginRefusal(
   const method = req.method ?? 'GET';
   if (method === 'GET' || method === 'HEAD') return null;
 
-  const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
-  if (type !== 'application/json') {
-    return { status: 415, error: 'mutating requests must be application/json' };
+  // DELETE carries no body, so it cannot be required to declare a JSON one;
+  // the Origin check below is what refuses a drive-by page either way, and a
+  // simple cross-origin DELETE is not something a form can send.
+  if (method !== 'DELETE') {
+    const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+    if (type !== 'application/json') {
+      return { status: 415, error: 'mutating requests must be application/json' };
+    }
   }
 
   const origin = req.headers.origin;
@@ -187,6 +193,16 @@ export function createServer(db: DatabaseSync, deps: ReviewDeps): http.Server {
     if (parts[1] === 'agents' && parts.length === 3 && method === 'PATCH') {
       const body = await readJson(req);
       return json(res, 200, renameAgent(db, Number(parts[2]), String(body.name ?? '')));
+    }
+
+    if (parts[1] === 'agents' && parts.length === 3 && method === 'DELETE') {
+      return json(res, 200, removeAgent(db, Number(parts[2])));
+    }
+
+    // Model suggestions per engine, so the form cannot offer a Claude model
+    // to a Codex member — a mistake that fails every turn that member takes.
+    if (parts[1] === 'engines' && parts.length === 2 && method === 'GET') {
+      return json(res, 200, engineModels());
     }
 
     if (parts[1] === 'rooms' && parts.length === 2) {

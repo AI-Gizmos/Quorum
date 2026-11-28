@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Engine } from './registry.ts';
@@ -37,9 +38,21 @@ function toRoom(row: RoomRow): Room {
   return { id: row.id, name: row.name, projectPath: row.project_path };
 }
 
-/** Resolve a room's project folder, refusing anything that is not a directory. */
+/**
+ * Resolve a room's project folder, refusing anything that is not a directory.
+ *
+ * `~` is expanded first. People type and paste `~/code/thing` because every
+ * shell accepts it; `path.resolve` does not, and turns it into a literal `~`
+ * directory under the server's own working folder — so the room fails with
+ * "does not exist" naming a path the human never typed.
+ */
 function resolveProjectPath(input: string): string {
-  const resolved = path.resolve(input);
+  const trimmed = input.trim();
+  if (trimmed === '') throw new Error('give the room a project folder');
+  const expanded = trimmed === '~' || trimmed.startsWith('~/')
+    ? path.join(os.homedir(), trimmed.slice(1))
+    : trimmed;
+  const resolved = path.resolve(expanded);
   let stats: fs.Stats;
   try {
     stats = fs.statSync(resolved);

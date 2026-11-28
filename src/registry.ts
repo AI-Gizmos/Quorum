@@ -61,8 +61,60 @@ export function importAgent(
   }
 }
 
+/**
+ * The registry as the human sees it: archived agents are left out.
+ *
+ * `getAgent` still returns them, because the transcript and the decision
+ * record resolve names through it — removing a member must not make its past
+ * words and votes anonymous.
+ */
 export function listAgents(db: DatabaseSync): Agent[] {
-  return (db.prepare(`${SELECT} ORDER BY id`).all() as AgentRow[]).map(toAgent);
+  return (db.prepare(`${SELECT} WHERE archived_at IS NULL ORDER BY id`)
+    .all() as AgentRow[]).map(toAgent);
+}
+
+/** Has this agent said or voted anything that the record has to keep? */
+function hasHistory(db: DatabaseSync, id: number): boolean {
+  const row = db.prepare(
+    `SELECT (
+       (SELECT COUNT(*) FROM messages WHERE agent_id = ?)
+       + (SELECT COUNT(*) FROM votes WHERE agent_id = ?)
+     ) AS n`,
+  ).get(id, id) as { n: number };
+  return row.n > 0;
+}
+
+/**
+ * Take an agent out of the registry.
+ *
+ * One that never spoke is deleted outright. One that did is archived
+ * instead: its messages and its votes name it, and a decision record that
+ * forgets who cast a vote is not a record. Either way it leaves every room,
+ * so it stops being routed turns, and its name frees up again.
+ */
+export function removeAgent(db: DatabaseSync, id: number): { removed: 'deleted' | 'archived' } {
+  if (!getAgent(db, id)) throw new Error(`no agent with id ${id}`);
+  const keep = hasHistory(db, id);
+
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM room_members WHERE agent_id = ?').run(id);
+    db.prepare('DELETE FROM worktrees WHERE agent_id = ?').run(id);
+    if (keep) {
+      // The name is freed so it can be imported again, while the row stays
+      // for history. The suffix is never shown: `getAgent` is only used to
+      // resolve a name that history already recorded.
+      db.prepare('UPDATE agents SET archived_at = ?, name = ? WHERE id = ?')
+        .run(new Date().toISOString(), `${getAgent(db, id)!.name}#${id}`, id);
+    } else {
+      db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return { removed: keep ? 'archived' : 'deleted' };
 }
 
 export function getAgent(db: DatabaseSync, id: number): Agent | null {
